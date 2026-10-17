@@ -1,5 +1,7 @@
 # JetPack 7 / Jetson Thor TensorRT Edge-LLM benchmark image.
-ARG BASE_IMAGE_ARM64=nvcr.io/nvidia/tensorrt:25.11-py3@sha256:6a507190873a87ee42205d5b2392491078aca971b1b25cda5f1053d72366bb89
+# 25.10 = TensorRT 10.13.3.9 (CUDA 13.0), the version Edge-LLM recommends for NVFP4 (JetPack 7.1). On 25.11's
+# TensorRT 10.14.1, NVFP4 engines generate garbage (benchmark/edgellm/README.md).
+ARG BASE_IMAGE_ARM64=nvcr.io/nvidia/tensorrt:25.10-py3@sha256:e05a24cac3a9e14097d5c8b97d0823750757b17019130ef021a1dfb3f822204a
 ARG BASE_IMAGE_AMD64=nvcr.io/nvidia/tensorrt:25.11-py3
 ARG BASE_STAGE_NAME=base_arm64
 # Builds the Spot C++ SDK and bosdyn_msgs; must be the same Ubuntu (noble) and
