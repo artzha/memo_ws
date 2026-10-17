@@ -25,10 +25,14 @@ DEFAULT_MAX_INPUT_LEN = 2048
 DEFAULT_MIN_IMAGE_TOKENS = 8
 DEFAULT_MAX_IMAGE_TOKENS_PER_IMAGE = 512
 
+PRECISIONS = ("fp16", "nvfp4")
+
 MODEL_FAMILY_PROFILES: dict[str, dict[str, Any]] = {
     "qwen3.5": {
         "prefixes": ("qwen/qwen3.5-",),
         "export_args": (),
+        # Hybrid Gated DeltaNet layers: one NVFP4 scale for the fused qkvzba input projection.
+        "quantize_args": ("--fuse_gdn_qkvzba_scales",),
     },
     "qwen3vl": {
         "prefixes": (
@@ -59,6 +63,13 @@ def engine_config_for(model: str, engine: dict[str, Any], images_per_batch: int)
         result["max_image_tokens_per_image"] = per_image
         result["max_image_tokens"] = images_per_batch * per_image
     return result
+
+
+def precision_dirs(workspace: Path, precision: str) -> dict[str, Path]:
+    """A model's cached artifacts for one precision: FP16 keeps the original onnx/ and engines/ names."""
+    suffix = "" if precision == "fp16" else f"_{precision}"
+    return {"hf": workspace / f"hf{suffix}", "onnx": workspace / f"onnx{suffix}",
+            "engines": workspace / f"engines{suffix}"}
 
 
 def model_family(model: str) -> str | None:
@@ -96,6 +107,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=Path,
         help="Where ONNX exports and TensorRT engines are cached "
         f"(default: <workspace>/{DEFAULT_WORKSPACE_SUBDIR})",
+    )
+    parser.add_argument(
+        "--precision",
+        choices=PRECISIONS,
+        default="fp16",
+        help="fp16: export the checkpoint as is. nvfp4: calibrate the LLM with tensorrt-edgellm-quantize "
+        "first (vision tower, embeddings and lm_head stay FP16); cached separately",
     )
     parser.add_argument(
         "--rebuild-engines",
@@ -136,6 +154,7 @@ def build_run_config(
         "runtime": RUNTIME_NAME,
         "edgellm_root": str(args.edgellm_root.expanduser().resolve()),
         "workspace_dir": str(workspace_dir),
+        "precision": args.precision,
         "rebuild_engines": args.rebuild_engines,
         "skip_export": args.skip_export,
         "engine": {

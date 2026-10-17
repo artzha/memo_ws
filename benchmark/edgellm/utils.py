@@ -147,6 +147,49 @@ def export_model(
     return {"performed": True, "seconds": seconds, "onnx_dir": str(onnx_dir)}
 
 
+QUANT_MARKER = "foresight_quantize.json"
+
+
+def quantize_model(
+    tools: EdgeLLMTools,
+    model: str,
+    out_dir: Path,
+    quantization: str,
+    quantize_args: tuple[str, ...],
+    log_stream: IO[str] | None,
+    force: bool,
+) -> dict[str, Any]:
+    """Calibrate a Hugging Face checkpoint to a unified ``quantization`` checkpoint (tensorrt-edgellm-quantize llm).
+
+    The LLM's linears only: the vision tower, embeddings and lm_head stay in the export precision. Cached in
+    ``out_dir`` and redone when the model, method or arguments change."""
+    params = {"model": model, "quantization": quantization, "args": list(quantize_args)}
+    marker = out_dir / QUANT_MARKER
+    if not force and marker.is_file() and load_json(marker) == params:
+        return {"performed": False, "seconds": 0.0, "checkpoint": str(out_dir)}
+    quantize = shutil.which("tensorrt-edgellm-quantize")
+    if quantize is None:
+        raise RuntimeError("tensorrt-edgellm-quantize is not on PATH")
+    staging_dir = out_dir.with_name(f"{out_dir.name}.quantizing-{os.getpid()}")
+    if staging_dir.exists():
+        shutil.rmtree(staging_dir)
+    started = time.perf_counter()
+    returncode = run_logged(
+        [quantize, "llm", "--model_dir", model, "--output_dir", str(staging_dir),
+         "--quantization", quantization, *quantize_args],
+        log_stream,
+        cwd=tools.root,
+    )
+    seconds = time.perf_counter() - started
+    if returncode != 0 or not (staging_dir / "config.json").is_file():
+        raise RuntimeError(f"tensorrt-edgellm-quantize exited {returncode} without a checkpoint in {staging_dir}")
+    write_json(staging_dir / QUANT_MARKER, params)
+    if out_dir.exists():
+        shutil.rmtree(out_dir)
+    staging_dir.rename(out_dir)
+    return {"performed": True, "seconds": seconds, "checkpoint": str(out_dir)}
+
+
 def build_engines(
     tools: EdgeLLMTools,
     onnx_dir: Path,

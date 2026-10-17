@@ -91,6 +91,44 @@ and `--max-input-len` (default 2048) its `--maxInputLen`; the visual engine is
 built for `images-per-batch × --max-image-tokens-per-image` (default 512)
 image tokens. Use `--help` to list all options.
 
+## NVFP4
+
+```bash
+python3 -m benchmark.edgellm.benchmark --precision nvfp4
+```
+
+- `--precision nvfp4` first runs `tensorrt-edgellm-quantize llm --quantization nvfp4`, which calibrates on
+  cnn_dailymail. Qwen3.5 models also get `--fuse_gdn_qkvzba_scales`.
+- Only the LLM's linears are quantized; the vision tower, embeddings and lm_head stay FP16.
+- The quantized checkpoint, ONNX export and engines are cached in `data/edgellm/<model-slug>/{hf,onnx,engines}_nvfp4`.
+  FP16 artifacts keep their existing names.
+
+**Do not trust NVFP4 engines on TensorRT 10.14.1 (this image).** Measured 2026-10-17:
+- Every NVFP4 engine that built generates garbage, for example "4. 4. 4. …".
+- On MMBench (below), FP16 scores 70.7% / 82.5% / 82.7% (Qwen3.5-0.8B / Qwen3.5-2B / foresight-qwen3vl-2b-sft).
+  NVFP4 scores 1.9% / 12.5% / 0.8%, mostly because the output contains no option letter.
+- Their speed is still the speed of the FP4 GEMMs: decode 131 → 221, 63 → 116 and 69 → 140 tok/s, and TTFT 1.2–1.4×
+  lower. But the outputs are wrong, and end-to-end latency follows the broken output length.
+- gemma-4-E2B-it's NVFP4 `llm_build` fails every time with an autotuner `CUDA error 700`.
+- Edge-LLM's limitations page reports NVFP4 accuracy loss with some TensorRT versions and recommends 10.13.3.9
+  (JetPack 7.1; `nvcr.io/nvidia/tensorrt:25.10-py3`).
+
+Raw results are in `data/benchmarks/vla_nvfp4/base_models/`.
+
+## Accuracy
+
+```bash
+python3 -m benchmark.edgellm.accuracy [--models ...] [--precisions fp16 nvfp4] [--num-questions 1000]
+```
+
+- Scores the engines the benchmark built on a seeded subset of MMBench-EN dev (lmms-lab/MMBench, four-choice; images
+  resized to at most 512 px).
+- Uses one `llm_inference` call per model and precision: greedy decoding, thinking off, the lmms-eval prompt. The
+  first standalone option letter counts as the answer.
+- Every precision gets the same questions. The summary pairs them: same answer, and questions lost or gained against
+  FP16.
+- Results go to `data/benchmarks/edgellm_accuracy/<UTC time>/`.
+
 ## Comparing with vLLM
 
 See the [top-level README](../README.md) for `python3 -m benchmark.compare`.
@@ -109,7 +147,7 @@ See the [top-level README](../README.md) for `python3 -m benchmark.compare`.
 
 ## Known differences
 
-- Edge-LLM runs FP16 engines; the vLLM runs use the checkpoints' native BF16.
+- Edge-LLM runs FP16 engines (or NVFP4 with `--precision nvfp4`); the vLLM runs use the checkpoints' native BF16.
 - Edge-LLM has no JSON Schema constrained decoding, so `--structured-output`
   does not exist here (vLLM's default is disabled, so default runs match).
 - Each Edge-LLM batch is a separate process; engine load time is excluded from

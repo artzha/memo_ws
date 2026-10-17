@@ -33,6 +33,7 @@ from .config import (
     engine_config_for,
     model_family,
     parse_args,
+    precision_dirs,
 )
 from .utils import (
     TTFT_WARNING,
@@ -43,6 +44,7 @@ from .utils import (
     load_json,
     model_workspace_lock,
     parse_profile,
+    quantize_model,
     run_logged,
     write_request_file,
 )
@@ -168,14 +170,13 @@ def run_model(model: str, config: dict[str, Any]) -> dict[str, Any]:
     model_dir = output_dir / "models" / slug(model)
     model_dir.mkdir(parents=True, exist_ok=True)
     workspace = Path(config["workspace_dir"]) / slug(model)
-    onnx_dir = workspace / "onnx"
-    engine_dir = workspace / "engines"
+    dirs = precision_dirs(workspace, config.get("precision", "fp16"))
     force = bool(config.get("rebuild_engines", False))
 
     with model_workspace_lock(workspace):
         return _run_model_locked(
             tools, model, config, family, export_args, engine_config,
-            model_dir, onnx_dir, engine_dir, force, image_paths, images_per_batch,
+            model_dir, dirs, force, image_paths, images_per_batch,
         )
 
 
@@ -187,20 +188,29 @@ def _run_model_locked(
     export_args: tuple[str, ...],
     engine_config: dict[str, Any],
     model_dir: Path,
-    onnx_dir: Path,
-    engine_dir: Path,
+    dirs: dict[str, Path],
     force: bool,
     image_paths: list[str],
     images_per_batch: int,
 ) -> dict[str, Any]:
-    """Export, build, and measure one model while holding its workspace lock."""
+    """Quantize (unless FP16), export, build, and measure one model while holding its workspace lock."""
+    precision = config.get("precision", "fp16")
+    onnx_dir, engine_dir = dirs["onnx"], dirs["engines"]
+    quantize_info = None
     with (model_dir / "build.log").open("w", encoding="utf-8") as build_log:
+        source = model
+        if precision != "fp16":
+            quantize_args = tuple(MODEL_FAMILY_PROFILES.get(family or "", {}).get("quantize_args", ()))
+            quantize_info = quantize_model(tools, model, dirs["hf"], precision, quantize_args, build_log, force)
+            source = str(dirs["hf"])
+            # A new checkpoint invalidates the export and engines built from the previous one.
+            force = force or quantize_info["performed"]
         export_info = export_model(
-            tools, model, onnx_dir, export_args, build_log, force,
+            tools, source, onnx_dir, export_args, build_log, force,
             bool(config.get("skip_export", False)),
         )
         build_info = build_engines(
-            tools, onnx_dir, engine_dir, engine_config, build_log, force,
+            tools, onnx_dir, engine_dir, engine_config, build_log, force or export_info["performed"],
         )
 
     requests_dir = model_dir / "requests"
@@ -257,7 +267,8 @@ def _run_model_locked(
         "cuda_device": command_output(
             ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"]
         ),
-        "precision": "fp16",
+        "precision": precision,
+        "quantize": quantize_info,
         "export": {"args": list(export_args), **export_info},
         "engine_build": build_info,
         "export_seconds": export_info["seconds"],
