@@ -103,17 +103,32 @@ python3 -m benchmark.edgellm.benchmark --precision nvfp4
 - The quantized checkpoint, ONNX export and engines are cached in `data/edgellm/<model-slug>/{hf,onnx,engines}_nvfp4`.
   FP16 artifacts keep their existing names.
 
-**Do not trust NVFP4 engines on TensorRT 10.14.1 (this image).** Measured 2026-10-17:
+**Do not trust NVFP4 engines on Thor with Edge-LLM 0.10.1, on TensorRT 10.14.1 or 10.13.3.** Measured
+2026-10-17 on 10.14.1 (`nvcr.io/nvidia/tensorrt:25.11`), and repeated on 10.13.3.9 (`25.10`, the version Edge-LLM
+recommends for NVFP4). Both versions give the same picture:
 - Every NVFP4 engine that built generates garbage, for example "4. 4. 4. …".
 - On MMBench (below), FP16 scores 70.7% / 82.5% / 82.7% (Qwen3.5-0.8B / Qwen3.5-2B / foresight-qwen3vl-2b-sft).
   NVFP4 scores 1.9% / 12.5% / 0.8%, mostly because the output contains no option letter.
 - Their speed is still the speed of the FP4 GEMMs: decode 131 → 221, 63 → 116 and 69 → 140 tok/s, and TTFT 1.2–1.4×
   lower. But the outputs are wrong, and end-to-end latency follows the broken output length.
 - gemma-4-E2B-it's NVFP4 `llm_build` fails every time with an autotuner `CUDA error 700`.
-- Edge-LLM's limitations page reports NVFP4 accuracy loss with some TensorRT versions and recommends 10.13.3.9
-  (JetPack 7.1; `nvcr.io/nvidia/tensorrt:25.10-py3`).
+- On 10.13.3 the numbers barely move: MMBench 0.9% / 12.4% / 1.1% NVFP4 against 70.9% / 82.6% / 82.6% FP16, and
+  Gemma's build fails with the same `CUDA error 700`.
 
-Raw results are in `data/benchmarks/vla_nvfp4/base_models/`.
+What has been ruled out (scripts in `benchmark/edgellm/diagnostics/`):
+- **The quantized checkpoint.** Its dequantized weights match the BF16 originals at cosine 0.996, and its scales
+  are finite and sensible.
+- **The ONNX graph.** Each linear is `TRT_FP4DynamicQuantize` → `DequantizeLinear`, with FP4 weights going through
+  `DequantizeLinear` into `MatMul`. The static activation scale and the dequantize scale agree.
+- **TensorRT's FP4 GEMM.** One NVFP4 linear cut from that ONNX and built alone matches the NVFP4 reference at
+  cosine 1.0000. `fp4_layer_test.py <onnx_nvfp4/llm/model.onnx> <dir>` cuts the layer, and `fp4_layer_run.py <dir>`
+  builds and checks it.
+
+So the fault is in building or running the whole model in NVFP4. Candidates are Myelin's cross-layer fusion around
+the FP4 layers, the Edge-LLM plugins (attention, gated delta net) next to them, or the runtime. Pinning it down
+needs a layer-by-layer bisection of the full engine.
+
+Raw results are in `data/benchmarks/vla_nvfp4/base_models/` (10.14.1) and `data/benchmarks/trt10.13/` (10.13.3).
 
 ## Accuracy
 
