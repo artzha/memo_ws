@@ -23,24 +23,23 @@ function clone_or_pull {
     fi
 }
 
-clone_or_pull master git@github.com:ut-amrl/spot_nav.git spot_nav
+# clone_or_pull master git@github.com:ut-amrl/spot_nav.git spot_nav
 clone_or_pull main https://github.com/bdaiinstitute/spot_ros2.git spot_ros2
 clone_or_pull master git@github.com:ut-amrl/spot_velodyne.git spot_velodyne
-clone_or_pull ros2_spot git@github.com:ut-amrl/SuperOdom.git SuperOdom
-clone_or_pull main git@github.com:artzha/cotnav.git cotnav
-clone_or_pull master https://github.com/Livox-SDK/livox_ros_driver2.git livox_ros_driver2
+# clone_or_pull main git@github.com:artzha/cotnav.git cotnav
+# clone_or_pull master https://github.com/Livox-SDK/livox_ros_driver2.git livox_ros_driver2
 clone_or_pull master git@github.com:ut-amrl/config-reader.git config_reader
-clone_or_pull master git@github.com:ut-amrl/amrl_shared_lib.git amrl_shared_lib
+clone_or_pull artzha/ros2_shared_lib git@github.com:ut-amrl/amrl_shared_lib.git amrl_shared_lib
 clone_or_pull master git@github.com:ut-amrl/amrl_maps.git amrl_maps
 clone_or_pull memo git@github.com:ut-amrl/amrl_msgs.git amrl_msgs
-clone_or_pull utamrl_alphatruck git@github.com:ut-amrl/SuperOdom.git
+# clone_or_pull utamrl_alphatruck git@github.com:ut-amrl/SuperOdom.git
 clone_or_pull ros2_avrecorder git@github.com:ut-amrl/joystick.git joystick
 clone_or_pull ros2 git@github.com:ut-amrl/k4a_ros.git k4a_ros
 clone_or_pull ros2_migration git@github.com:ut-amrl/graph_navigation.git graph_navigation
 clone_or_pull main git@github.com:artzha/memo.git memo
-clone_or_pull arthz/foresight git@github.com:ut-amrl/webviz.git webviz
+# clone_or_pull arthz/foresight git@github.com:ut-amrl/webviz.git webviz
 clone_or_pull master git@github.com:artzha/av_recorder.git
-clone_or_pull main git@github.com:artzha/foresight_public.git foresight_public
+# clone_or_pull main git@github.com:artzha/foresight_public.git foresight_public
 # clone_or_pull amrl_ros2 git@github.com:ut-amrl/elevation_mapping_cupy.git elevation_mapping_cupy
 
 # spot_ros2 vendors spot_wrapper, synchros2 and spot_description as submodules.
