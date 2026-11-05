@@ -37,14 +37,20 @@ clone_or_pull ros2_avrecorder git@github.com:ut-amrl/joystick.git joystick
 clone_or_pull ros2 git@github.com:ut-amrl/k4a_ros.git k4a_ros
 clone_or_pull ros2_migration git@github.com:ut-amrl/graph_navigation.git graph_navigation
 clone_or_pull main git@github.com:artzha/memo.git memo
-# clone_or_pull arthz/foresight git@github.com:ut-amrl/webviz.git webviz
-clone_or_pull master git@github.com:artzha/av_recorder.git
-# clone_or_pull main git@github.com:artzha/foresight_public.git foresight_public
-# clone_or_pull amrl_ros2 git@github.com:ut-amrl/elevation_mapping_cupy.git elevation_mapping_cupy
+clone_or_pull artzha/gps_navigation git@github.com:ut-amrl/webviz.git webviz
+clone_or_pull master git@github.com:artzha/av_recorder.git av_recorder
+clone_or_pull main git@github.com:ut-amrl/gps_phone_interface.git gps_phone_interface
+
 
 # spot_ros2 vendors spot_wrapper, synchros2 and spot_description as submodules.
 if [ -d "$SRC_DIR/spot_ros2/.git" ]; then
     git -C "$SRC_DIR/spot_ros2" submodule update --init --recursive
+fi
+
+# webviz vendors amrl_shared_lib and config_reader as submodules (built
+# in-tree via add_subdirectory, not as colcon packages).
+if [ -d "$SRC_DIR/webviz/.git" ]; then
+    git -C "$SRC_DIR/webviz" submodule update --init --recursive
 fi
 
 # k4a_ros vendors amrl_shared_lib and config_reader as submodules, which the

@@ -1,0 +1,36 @@
+# Full memo deployment on Spot: drivers, memo planner (action server), GPS/OSM
+# navigation, webviz + sensor health on the local display.
+#   tmuxinator start -p tmux/memo/.deployment.yaml
+# Each ROS pane opens a shell in the container first; the dashboard pane runs
+# on the host (the browser lives there).
+name: memo_deployment
+root: ~/memo_ws
+pre_window: ./container shell
+
+windows:
+  - drivers:
+      layout: tiled
+      panes:
+        - ros2 launch spot_driver spot_driver.launch.py config_file:=/home/ros/memo_ws/params/spot_driver.yaml
+        - ros2 launch spot_velodyne velodyne.launch.py device_ip:=192.168.50.201
+        - ros2 run k4a_ros depth_to_lidar --points=false --depth=true
+        - ros2 launch gps_phone_interface launch.py
+        - ros2 run joystick joystick_node --config=/home/ros/memo_ws/src/joystick/joystick/config/joystick.lua
+  - memo:
+      layout: even-vertical
+      panes:
+        # Policy server (Edge-LLM engines), then the /memo/motion_plan action server.
+        - ros2 launch memo_deployment edgellm_server.launch.py
+        - sleep 20 && ros2 launch memo_deployment motion_planner.launch.py
+  - nav:
+      panes:
+        # GPS/OSM (Texas, foot) routing + memo waypoints + local planning and control.
+        # Needs data/osrm/texas_foot_mld (scripts/download_osm_texas.sh).
+        - sleep 10 && ros2 run graph_navigation navigation --robot_config=/home/ros/memo_ws/src/graph_navigation/config/navigation_spot.lua
+  - viz:
+      layout: even-horizontal
+      panes:
+        - ros2 run webviz websocket
+        # Page + offline Austin map tiles on :10273 (scripts/build_map_tiles.sh).
+        - scripts/serve_webviz.py
+        - scripts/open_dashboard.sh --tab health

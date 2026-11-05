@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""Serve webviz over HTTP: the page from src/webviz at / and the offline map
+tiles and glyphs from data/tiles at /tiles/ (scripts/build_map_tiles.sh).
+
+    scripts/serve_webviz.py [--port 10273] [--bind 0.0.0.0]
+
+Then open http://<robot>:10273/webviz.html#health.
+"""
+import argparse
+import os
+import posixpath
+import urllib.parse
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
+WS = os.path.realpath(os.path.join(os.path.dirname(__file__), ".."))
+TILES = os.path.join(WS, "data", "tiles")
+PAGE = os.path.join(WS, "src", "webviz")
+
+
+class Handler(SimpleHTTPRequestHandler):
+    extensions_map = {**SimpleHTTPRequestHandler.extensions_map,
+                      ".pbf": "application/x-protobuf", ".js": "text/javascript",
+                      ".json": "application/json"}
+
+    def translate_path(self, path):
+        path = urllib.parse.unquote(urllib.parse.urlsplit(path).path)
+        root, rel = (TILES, path[len("/tiles/"):]) if path.startswith("/tiles/") else (PAGE, path)
+        rel = posixpath.normpath("/" + rel).lstrip("/")  # normpath of an absolute path drops any ".."
+        return os.path.join(root, rel)
+
+    def end_headers(self):
+        self.send_header("Access-Control-Allow-Origin", "*")
+        if self.path.startswith("/tiles/"):
+            self.send_header("Cache-Control", "max-age=86400")
+        super().end_headers()
+
+    def log_message(self, fmt, *args):  # only errors; tile requests are noisy
+        if len(args) > 1 and str(args[1])[:1] in "45":
+            super().log_message(fmt, *args)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--port", type=int, default=10273)
+    ap.add_argument("--bind", default="0.0.0.0")
+    args = ap.parse_args()
+    if not os.path.isdir(TILES):
+        print(f"warning: {TILES} missing; run scripts/build_map_tiles.sh")
+    server = ThreadingHTTPServer((args.bind, args.port), Handler)
+    print(f"webviz: http://{args.bind}:{args.port}/webviz.html#health")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

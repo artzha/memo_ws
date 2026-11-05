@@ -62,6 +62,52 @@ RUN git clone --branch "${SPOT_SDK_VERSION}" --depth 1 \
         --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
  && rm -rf build log src
 
+# --- OSRM (libosrm + osrm-* tools) ---------------------------------------------
+# graph_navigation embeds libosrm for GPS route planning over OSM (pedestrian
+# profile, scripts/download_osm_texas.sh builds the data); no apt package exists.
+# Built on the same noble base as the final image, whose apt boost/TBB/expat it
+# links, and copied to /opt/osrm. Lua 5.2 to match config_reader and k4a_ros.
+# OSRM builds with -Werror; gcc 13 raises false-positive array-bounds/dangling
+# warnings in its vendored fmt and sol2, which are demoted to warnings.
+FROM ${SPOT_BUILD_IMAGE} AS osrm_build
+ARG OSRM_VERSION=v6.0.0
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        git \
+        cmake \
+        build-essential \
+        pkg-config \
+        libboost-date-time-dev \
+        libboost-filesystem-dev \
+        libboost-iostreams-dev \
+        libboost-program-options-dev \
+        libboost-regex-dev \
+        libboost-system-dev \
+        libboost-thread-dev \
+        libboost-test-dev \
+        libtbb-dev \
+        liblua5.2-dev \
+        libexpat1-dev \
+        libbz2-dev \
+        zlib1g-dev \
+        libxml2-dev \
+        libzip-dev \
+    && rm -rf /var/lib/apt/lists/*
+RUN git clone --branch "${OSRM_VERSION}" --depth 1 https://github.com/Project-OSRM/osrm-backend.git /tmp/osrm \
+ && cmake -S /tmp/osrm -B /tmp/osrm/build \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/opt/osrm \
+        -DENABLE_LTO=OFF \
+        -DBUILD_TESTING=OFF \
+        -DLUA_INCLUDE_DIR=/usr/include/lua5.2 \
+        -DCMAKE_CXX_FLAGS="-Wno-error=array-bounds -Wno-error=stringop-overread -Wno-error=dangling-reference -Wno-error=maybe-uninitialized -Wno-error=restrict" \
+ && cmake --build /tmp/osrm/build -j"$(nproc)" \
+ && cmake --install /tmp/osrm/build \
+ && mkdir -p /opt/osrm/share/osrm \
+ && cp -r /tmp/osrm/profiles /opt/osrm/share/osrm/ \
+ && rm -rf /tmp/osrm \
+ && test -x /opt/osrm/bin/osrm-extract && test -f /opt/osrm/lib/pkgconfig/libosrm.pc
+
 FROM ${BASE_STAGE_NAME} AS final
 
 ARG username=ros
@@ -279,7 +325,38 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libgrpc++-dev \
         protobuf-compiler-grpc \
         libcli11-dev \
+        # webviz websocket server
+        qtbase5-dev \
+        libqt5websockets5-dev \
+        # offline map tiles for webviz (scripts/build_map_tiles.sh)
+        osmium-tool \
+        tilemaker \
+        # libosrm consumers (graph_navigation), from the osrm_build stage
+        libboost-date-time-dev \
+        libboost-filesystem-dev \
+        libboost-iostreams-dev \
+        libboost-program-options-dev \
+        libboost-regex-dev \
+        libboost-system-dev \
+        libboost-thread-dev \
+        libtbb-dev \
+        libexpat1-dev \
+        libbz2-dev \
     && rm -rf /var/lib/apt/lists/*
+
+# OSRM from the osrm_build stage. ldconfig and the ENV below make libosrm
+# findable by pkg-config/CMake and the osrm-* tools available on PATH.
+COPY --from=osrm_build /opt/osrm /opt/osrm
+RUN echo /opt/osrm/lib > /etc/ld.so.conf.d/osrm.conf && ldconfig \
+ && /opt/osrm/bin/osrm-extract --version
+ENV PATH=/opt/osrm/bin:${PATH} \
+    PKG_CONFIG_PATH=/opt/osrm/lib/pkgconfig \
+    CMAKE_PREFIX_PATH=/opt/osrm
+
+# gps_phone_interface's HTTP receiver (iPhone GPS) and true-heading declination.
+RUN pip install --no-cache-dir -c /etc/memo/constraints.txt aiohttp geomag \
+ && python3 -c "import aiohttp, geomag" \
+ && pip list --format=freeze --exclude-editable > /etc/memo/constraints.txt
 
 # cv_bridge, rebuilt from the same release as the apt package: apt's Python
 # extension is compiled against numpy 1.26 and fails to import under the image's
@@ -357,6 +434,21 @@ RUN git init -q /tmp/spot_ros2 \
  && . /opt/ros/${ROS_DISTRO}/setup.sh \
  && . /opt/bosdyn_ws/install/local_setup.sh \
  && python3 -c "import bosdyn_api_msgs.msg, bosdyn_api_msgs.math_helpers, bosdyn_spot_api_msgs.msg, cv2, numpy; assert numpy.__version__.startswith('2.')"
+
+# Browser for the webviz dashboard on the robot display (scripts/open_dashboard.sh,
+# X11 via the /tmp/.X11-unix and gdm Xauthority mounts). Noble's firefox and
+# chromium debs only install the snap, which does not run in a container, so
+# Firefox ESR comes from Mozilla's apt repo. The policies skip the first-run
+# and terms-of-use pages and turn off telemetry and updates.
+RUN install -d -m 0755 /etc/apt/keyrings \
+ && curl -fsSL https://packages.mozilla.org/apt/repo-signing-key.gpg -o /etc/apt/keyrings/packages.mozilla.org.asc \
+ && echo "deb [signed-by=/etc/apt/keyrings/packages.mozilla.org.asc] https://packages.mozilla.org/apt mozilla main" \
+        > /etc/apt/sources.list.d/mozilla.list \
+ && printf 'Package: *\nPin: origin packages.mozilla.org\nPin-Priority: 1000\n' > /etc/apt/preferences.d/mozilla \
+ && apt-get update && apt-get install -y --no-install-recommends firefox-esr \
+ && rm -rf /var/lib/apt/lists/* \
+ && firefox-esr --version
+COPY config/firefox_policies.json /usr/lib/firefox-esr/distribution/policies.json
 
 RUN curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh
 

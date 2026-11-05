@@ -1,0 +1,18 @@
+# Foresight planner on TensorRT Edge-LLM, alongside a running deployment
+# (tmux/memo/.deployment.yaml provides the drivers, webviz and memo):
+#   tmuxinator start -p tmux/memo/.foresight-edgellm.yaml
+# Runs in its own container, memo_foresight (docker/Dockerfile.thor_foresight:
+# the memo_ws image plus Edge-LLM's Python runtime and foresight's deps). Host
+# networking, so it shares the ROS graph; the server uses port 8002, memo 8001.
+name: memo_foresight
+root: ~/memo_ws
+pre_window: ./container shell --name memo_foresight --dockerfile docker/Dockerfile.thor_foresight
+
+windows:
+  - foresight:
+      layout: even-vertical
+      panes:
+        # /generate model server; the first launch builds the engines (minutes).
+        - ros2 launch legged_deployment edgellm_server.launch.py
+        # /legged_deployment/foresight_planner service (+ grounding policy on the GPU).
+        - sleep 20 && ros2 launch legged_deployment deployment.launch.py planner_config:=$(ros2 pkg prefix legged_deployment)/share/legged_deployment/config/waypoint_planner_edgellm.yaml webviz_bridge:=true

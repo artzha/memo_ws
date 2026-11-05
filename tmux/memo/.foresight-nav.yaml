@@ -1,0 +1,20 @@
+# Closed-loop Foresight: graph_navigation takes the goal (a text task from webviz's task box, or a GPS goal),
+# keeps asking Foresight for plans and follows them until "stop" / Reset Nav. No GPS goal is needed for text tasks.
+#   tmuxinator start -p tmux/memo/.foresight-nav.yaml
+# Use with .deployment.yaml's drivers/viz, but NOT its `nav` window (two navigation nodes would fight) or its
+# memo windows. Foresight runs in memo_foresight (docker/Dockerfile.thor_foresight). Start order matters:
+# navigation blocks until it receives its first carrot, so the server and adapter come up first.
+# Test with the robot disabled, then at low speed with the joystick enable switch in hand.
+name: foresight_nav
+root: ~/memo_ws
+pre_window: ./container shell --name memo_foresight --dockerfile docker/Dockerfile.thor_foresight
+
+windows:
+  - foresight:
+      layout: even-vertical
+      panes:
+        - ros2 launch legged_deployment edgellm_server.launch.py
+        - sleep 20 && ros2 launch legged_deployment deployment.launch.py planner_config:=$(ros2 pkg prefix legged_deployment)/share/legged_deployment/config/waypoint_planner_edgellm.yaml webviz_bridge:=true bridge_request_on_task:=false carrot_adapter:=true
+  - nav:
+      panes:
+        - sleep 45 && ros2 run graph_navigation navigation --robot_config=/home/ros/memo_ws/src/graph_navigation/config/navigation_foresight.lua

@@ -10,14 +10,22 @@ build:
   base-paths: &paths
     - src/amrl_msgs
     - src/memo/memo_deployment
+    # Foresight planner node (the package only; the repo root is a python package, not ROS)
+    - src/foresight_public/legged_deployment
+    # navigation: GPS/OSM route planning + in-process local planning and control
+    - src/graph_navigation
+    - src/amrl_maps
     # sensor drivers
     - src/spot_ros2
     - src/spot_velodyne
     - src/k4a_ros
+    - src/gps_phone_interface
     - src/amrl_shared_lib
     - src/config_reader
     - src/livox_ros_driver2
     - src/joystick
+    # operator UI (websocket bridge + sensor health)
+    - src/webviz
   packages-skip: &skip
     - spot_rviz_plugins
     - spot_examples

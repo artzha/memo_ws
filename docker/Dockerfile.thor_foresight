@@ -1,0 +1,71 @@
+# Foresight on top of the memo_ws Thor image: build the base first
+# (./container build), then
+#   ./container build --name memo_foresight --dockerfile docker/Dockerfile.thor_foresight
+# Use a name other than the base's, or the derived image replaces the tag it is
+# built FROM.
+#
+# Only adds: nothing in the base image is upgraded, downgraded or rebuilt.
+# - Edge-LLM's Python runtime binding (experimental.server.LLM, the only Edge-LLM
+#   API with Qwen3-VL video input), built in its own tree, build_pybind/. The
+#   base's build/ and its plugin are left alone.
+# - Foresight's runtime deps that the base lacks, held to the base's frozen
+#   versions by /etc/memo/constraints.txt, so a dependency that would move one
+#   fails the build instead.
+# Foresight itself installs at login from the bind-mounted checkout
+# (scripts/setup_foresight.sh), like memo.
+ARG BASE_IMAGE_ARM64=memo_ws
+FROM ${BASE_IMAGE_ARM64}
+
+ARG username=ros
+USER root
+
+# Same flags as the base's Edge-LLM build, plus the bindings. Only the binding
+# and the plugin are built: the plugin from the same tree is what the binding's
+# engines are built against.
+ENV EDGELLM_PYBIND_BUILD=${EDGELLM_ROOT}/build_pybind
+RUN pip install --no-cache-dir -c /etc/memo/constraints.txt pybind11==3.0.4 \
+ && cd "${EDGELLM_ROOT}" \
+ && /usr/bin/cmake -S . -B "${EDGELLM_PYBIND_BUILD}" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DTRT_PACKAGE_DIR=/usr \
+        -DCMAKE_TOOLCHAIN_FILE=cmake/aarch64_linux_toolchain.cmake \
+        -DEMBEDDED_TARGET=jetson-thor \
+        -DCUDA_CTK_VERSION=13.0 \
+        -DENABLE_CUTE_DSL=ALL \
+        -DBUILD_PYTHON_BINDINGS=ON \
+        -DPYTHON_EXECUTABLE=/usr/bin/python3 \
+        -Dpybind11_DIR="$(python3 -c 'import pybind11; print(pybind11.get_cmake_dir())')" \
+ && /usr/bin/cmake --build "${EDGELLM_PYBIND_BUILD}" -j"$(nproc)" \
+        --target _edgellm_runtime NvInfer_edgellm_plugin \
+ && ls "${EDGELLM_PYBIND_BUILD}"/pybind/_edgellm_runtime*.so "${EDGELLM_PYBIND_BUILD}/libNvInfer_edgellm_plugin.so"
+
+# experimental.server finds the binding through EDGELLM_PYBIND_DIR; its plugin
+# lookup (build/core, build/lib) does not match either tree, so pin it. The
+# binding cannot be imported during the build: Edge-LLM's platform detection
+# needs the Jetson release files and driver that only exist at run time.
+ENV EDGELLM_PYBIND_DIR=${EDGELLM_PYBIND_BUILD}/pybind \
+    EDGELLM_PLUGIN_PATH=${EDGELLM_PYBIND_BUILD}/libNvInfer_edgellm_plugin.so
+
+# Foresight's deps (pyproject.toml) that the base lacks. qwen-vl-utils is pinned
+# to the training/vLLM version: the server reuses its frame resize so Edge-LLM
+# sees the same pixels. depth-anything-v2 and efficientnet-pytorch only provide
+# module definitions (weights come from the grounding checkpoint), so no deps.
+RUN pip install --no-cache-dir -c /etc/memo/constraints.txt \
+        hydra-core hickle matplotlib qwen-vl-utils==0.0.14 \
+ && pip install --no-cache-dir --no-deps \
+        efficientnet-pytorch==0.7.1 \
+        "depth-anything-v2 @ git+https://github.com/debOliveira/depth-anything-V2.git@7885bbc0647bc64d55ff5803561ea2c7dea1af72" \
+ && cd /tmp && python3 -c "import hydra, hickle, matplotlib, qwen_vl_utils, efficientnet_pytorch; \
+from depth_anything_v2.dinov2 import DINOv2; import torch, numpy; \
+assert torch.version.cuda.startswith('13.'); print('numpy', numpy.__version__)" \
+ && mkdir -p /tmp/hc && printf 'a: 1\n' > /tmp/hc/c.yaml \
+ && python3 -c "from hydra import initialize_config_dir, compose; \
+initialize_config_dir(config_dir='/tmp/hc', version_base=None); assert compose('c').a == 1" \
+ && rm -rf /tmp/hc \
+ && pip list --format=freeze --exclude-editable > /etc/memo/constraints.txt
+
+RUN printf '%s\n' \
+    '[ -x "$ROS_WORKSPACE/scripts/setup_foresight.sh" ] && "$ROS_WORKSPACE/scripts/setup_foresight.sh" --if-needed' \
+    > /etc/profile.d/zz-zforesight.sh && chmod a+r /etc/profile.d/zz-zforesight.sh
+
+USER ${username}

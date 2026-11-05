@@ -175,7 +175,9 @@ echo "Host architecture: $ARCH ($DETECTED_PLATFORM)"
 echo "Dockerfile: $DOCKERFILE_REL"
 _DISPLAY="${DISPLAY-:0}"
 
-RUNNING_CONTAINER=$(docker container ls -q --filter name=$CONTAINER_NAME)
+running_container() { docker container ls -q --filter name="^/${CONTAINER_NAME}$"; }
+
+RUNNING_CONTAINER=$(running_container)
 
 EXEC="/bin/bash -l"
 MOUNT_DATA=""
@@ -384,12 +386,12 @@ dockerrun() {
       $env_flags \
       -it -d --name=$CONTAINER_NAME $CONTAINER_NAME $HOST_EXEC; then
       # started successfully
-      RUNNING_CONTAINER=$(docker container ls -q --filter name=$CONTAINER_NAME)
+      RUNNING_CONTAINER=$(running_container)
       break
     else
       rc=$?
       # Check if container exists now (another parallel process started it)
-      RUNNING_CONTAINER=$(docker container ls -q --filter name=$CONTAINER_NAME)
+      RUNNING_CONTAINER=$(running_container)
       if [[ ! -z "$RUNNING_CONTAINER" ]]; then
         echo "Container $CONTAINER_NAME is already running (detected after failed run)."
         break
@@ -420,7 +422,7 @@ dockershell() {
   docker exec -it $RUNNING_CONTAINER $EXEC
 }
 dockercmd() {
-  RUNNING_CONTAINER=$(docker container ls -q --filter name=$CONTAINER_NAME)
+  RUNNING_CONTAINER=$(running_container)
   docker exec -it $RUNNING_CONTAINER /bin/bash -l -c "$@"
 }
 dockerpush() {
@@ -487,7 +489,7 @@ case $DOCKER_COMMAND in
     else
       echo "$CONTAINER_NAME is not running"
       # Check if there's a stopped container with the same name and remove it
-      STOPPED_CONTAINER=$(docker container ls -aq --filter name=$CONTAINER_NAME)
+      STOPPED_CONTAINER=$(docker container ls -aq --filter name="^/${CONTAINER_NAME}$")
       if [[ ! -z "$STOPPED_CONTAINER" ]]; then
         echo "Removing stopped container $CONTAINER_NAME"
         docker rm $STOPPED_CONTAINER
@@ -496,12 +498,12 @@ case $DOCKER_COMMAND in
     ;;
   restart)
     dockerstop
-    RUNNING_CONTAINER=$(docker container ls -q --filter name=$CONTAINER_NAME)
+    RUNNING_CONTAINER=$(running_container)
     dockerrun
     ;;
   shell)
     [[ ! -z "$RUNNING_CONTAINER" ]] || dockerrun
-    RUNNING_CONTAINER=$(docker container ls -q --filter name=$CONTAINER_NAME)
+    RUNNING_CONTAINER=$(running_container)
     dockershell
     ;;
   cmd)

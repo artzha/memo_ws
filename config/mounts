@@ -2,6 +2,8 @@
 -v $HOME/.ssh/authorized_keys:/home/$_UNAME/.ssh/authorized_keys
 -v $HOME/.bash_history:/home/$_UNAME/.bash_history
 -v $ROOT/data/huggingface:/home/$_UNAME/.cache/huggingface
+-v /data:/data
 -v /tmp/.X11-unix:/tmp/.X11-unix
+-v /run/user/$(id -u)/gdm:/run/user/$(id -u)/gdm:ro
 -v /dev:/dev
 -v /usr/bin/tegrastats:/usr/local/bin/tegrastats:ro
