@@ -1,0 +1,38 @@
+# Complete closed-loop Foresight demo on Spot: robot drivers, Foresight,
+# graph navigation, and webviz/sensor health in one session.
+#
+# Build the derived container first (see docker/Dockerfile.thor_foresight), then:
+#   tmuxinator start -p tmux/memo/.foresight-demo.yaml
+#
+# The Foresight image is based on memo_ws, so it also contains the drivers and
+# visualization dependencies. This deliberately omits .deployment.yaml's memo
+# and nav windows: Foresight supplies the planner and its navigation node here.
+name: foresight_demo
+root: ~/memo_ws
+pre_window: ./container shell --name memo_foresight --dockerfile docker/Dockerfile.thor_foresight
+
+windows:
+  - drivers:
+      layout: tiled
+      panes:
+        - ros2 launch spot_driver spot_driver.launch.py config_file:=/home/ros/memo_ws/params/spot_driver.yaml
+        - ros2 launch spot_velodyne velodyne.launch.py device_ip:=192.168.50.201
+        - ros2 run k4a_ros depth_to_lidar --points=false --depth=true
+        - ros2 launch gps_phone_interface launch.py
+        - ros2 run joystick joystick_node --config=/home/ros/memo_ws/src/joystick/joystick/config/joystick.lua
+  - foresight:
+      layout: even-vertical
+      panes:
+        # Start the model server before the adapter requests its first plan.
+        - ros2 launch legged_deployment edgellm_server.launch.py
+        - sleep 20 && ros2 launch legged_deployment deployment.launch.py planner_config:=$(ros2 pkg prefix legged_deployment)/share/legged_deployment/config/waypoint_planner_edgellm.yaml webviz_bridge:=true bridge_request_on_task:=false carrot_adapter:=true
+  - nav:
+      panes:
+        # Navigation blocks until the Foresight adapter publishes its first carrot.
+        - sleep 45 && ros2 run graph_navigation navigation --robot_config=/home/ros/memo_ws/src/graph_navigation/config/navigation_foresight.lua
+  - viz:
+      layout: even-horizontal
+      panes:
+        - ros2 run webviz websocket
+        - scripts/serve_webviz.py
+        - scripts/open_dashboard.sh --tab health

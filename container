@@ -180,6 +180,11 @@ running_container() { docker container ls -q --filter name="^/${CONTAINER_NAME}$
 RUNNING_CONTAINER=$(running_container)
 
 EXEC="/bin/bash -l"
+# Workspace defaults for both new containers and exec sessions in existing images.
+WORKSPACE_ENV=(
+  -e "CYCLONEDDS_URI=${CYCLONEDDS_URI:-/home/$_UNAME/$(basename -- "$ROOT")/config/cyclonedds.xml}"
+  -e "MEMO_WORK_DIR=${MEMO_WORK_DIR:-/home/$_UNAME/$(basename -- "$ROOT")/data}"
+)
 MOUNT_DATA=""
 # Filter out non-existent mounts
 VALID_MOUNT_DATA=""
@@ -384,6 +389,7 @@ dockerrun() {
       --ulimit memlock=-1 \
       --ulimit stack=67108864 \
       $env_flags \
+      "${WORKSPACE_ENV[@]}" \
       -it -d --name=$CONTAINER_NAME $CONTAINER_NAME $HOST_EXEC; then
       # started successfully
       RUNNING_CONTAINER=$(running_container)
@@ -419,11 +425,11 @@ dockerstop() {
   fi
 }
 dockershell() {
-  docker exec -it $RUNNING_CONTAINER $EXEC
+  docker exec "${WORKSPACE_ENV[@]}" -it $RUNNING_CONTAINER $EXEC
 }
 dockercmd() {
   RUNNING_CONTAINER=$(running_container)
-  docker exec -it $RUNNING_CONTAINER /bin/bash -l -c "$@"
+  docker exec "${WORKSPACE_ENV[@]}" -it $RUNNING_CONTAINER /bin/bash -l -c "$@"
 }
 dockerpush() {
   local source_image="$CONTAINER_NAME"

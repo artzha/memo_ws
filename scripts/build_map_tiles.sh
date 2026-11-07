@@ -48,21 +48,39 @@ if [ ! -f "$OUT/metadata.json" ]; then
     # coastline shapefiles (inland Austin needs neither), with uncompressed tiles
     # so a plain static server can serve them.
     cfg="$TILES/tilemaker-config.json"
-    python3 - "$EXAMPLES/config-openmaptiles.json" "$cfg" "$NAME" <<'EOF'
+    python3 - "$EXAMPLES/config-openmaptiles.json" "$cfg" "$NAME" "$BBOX" <<'EOF'
 import json, sys
-src, dst, name = sys.argv[1:]
+src, dst, name, bbox = sys.argv[1:]
 c = json.load(open(src))
 c["layers"] = {k: v for k, v in c["layers"].items() if "source" not in v}
 s = c["settings"]
 s["compress"] = "none"
 s["name"] = name
-s["filemetadata"]["tiles"] = [f"tiles/{name}/{{z}}/{{x}}/{{y}}.pbf"]
+s["filemetadata"]["tiles"] = [f"/tiles/{name}/{{z}}/{{x}}/{{y}}.pbf"]
+s["filemetadata"]["bounds"] = [float(v) for v in bbox.split(",")]
 json.dump(c, open(dst, "w"), indent=1)
 EOF
     rm -rf "$OUT" && mkdir -p "$OUT"
-    tilemaker --input "$TILES/$NAME.osm.pbf" --output "$OUT" \
+    tilemaker --input "$TILES/$NAME.osm.pbf" --output "$OUT" --bbox "$BBOX" \
         --config "$cfg" --process "$EXAMPLES/process-openmaptiles.lua"
 fi
+
+# tilemaker 2.4 can emit zero bounds for directory output. Repair older packs
+# without rebuilding their tiles, and make the TileJSON URLs HTTP-root-relative.
+python3 - "$OUT/metadata.json" "$BBOX" "$NAME" <<'EOF'
+import json, sys
+from pathlib import Path
+path, bbox, name = sys.argv[1:]
+path = Path(path)
+m = json.loads(path.read_text())
+before = json.dumps(m, sort_keys=True)
+b = m.get("bounds", [])
+if not isinstance(b, list) or len(b) != 4 or not (b[0] < b[2] and b[1] < b[3]):
+    m["bounds"] = [float(v) for v in bbox.split(",")]
+m["tiles"] = [f"/tiles/{name}/{{z}}/{{x}}/{{y}}.pbf"]
+if json.dumps(m, sort_keys=True) != before:
+    path.write_text(json.dumps(m))
+EOF
 
 # Label glyphs (Latin ranges) for the map style's street and place names.
 fontdir="$TILES/fonts/$FONT"

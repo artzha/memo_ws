@@ -30,9 +30,16 @@ class Handler(SimpleHTTPRequestHandler):
 
     def end_headers(self):
         self.send_header("Access-Control-Allow-Origin", "*")
-        if self.path.startswith("/tiles/"):
+        if getattr(self, "_response_error", False):
+            self.send_header("Cache-Control", "no-store")
+        elif self.path.startswith("/tiles/"):
             self.send_header("Cache-Control", "max-age=86400")
         super().end_headers()
+
+    def send_error(self, code, message=None, explain=None):
+        # Missing tiles can appear after a build; never cache a 404 for a day.
+        self._response_error = True
+        super().send_error(code, message, explain)
 
     def log_message(self, fmt, *args):  # only errors; tile requests are noisy
         if len(args) > 1 and str(args[1])[:1] in "45":

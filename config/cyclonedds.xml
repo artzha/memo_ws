@@ -4,15 +4,24 @@
             xsi:schemaLocation="https://cdds.io/config https://raw.githubusercontent.com/eclipse-cyclonedds/cyclonedds/master/etc/cyclonedds.xsd">
   <Domain id="any">
     <General>
-      <AllowMulticast>false</AllowMulticast>
+      <!-- Multicast discovers participants; image/data traffic uses unicast. -->
+      <AllowMulticast>spdp</AllowMulticast>
       <Interfaces>
-        <NetworkInterface name="lo"/>
-        <NetworkInterface name="eth0"/>
+        <!-- enP2p1s0 on Thor; do not hard-code the old eth0 name. -->
+        <!-- Unicast to this host's own address is routed through loopback. -->
+        <NetworkInterface autodetermine="true"/>
       </Interfaces>
     </General>
     <Discovery>
       <ParticipantIndex>auto</ParticipantIndex>
       <MaxAutoParticipantIndex>100</MaxAutoParticipantIndex>
+      <Peers>
+        <Peer address="127.0.0.1"/>
+      </Peers>
     </Discovery>
+    <Internal>
+      <!-- Avoid dropping UDP bursts from large depth frames. -->
+      <SocketReceiveBufferSize min="1MiB" max="16MiB"/>
+    </Internal>
   </Domain>
 </CycloneDDS>

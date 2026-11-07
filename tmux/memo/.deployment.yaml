@@ -1,6 +1,7 @@
 # Full memo deployment on Spot: drivers, memo planner (action server), GPS/OSM
 # navigation, webviz + sensor health on the local display.
 #   tmuxinator start -p tmux/memo/.deployment.yaml
+# Clean restart from the host: scripts/restart_deployment.sh
 # Each ROS pane opens a shell in the container first; the dashboard pane runs
 # on the host (the browser lives there).
 name: memo_deployment
@@ -16,6 +17,8 @@ windows:
         - ros2 run k4a_ros depth_to_lidar --points=false --depth=true
         - ros2 launch gps_phone_interface launch.py
         - ros2 run joystick joystick_node --config=/home/ros/memo_ws/src/joystick/joystick/config/joystick.lua
+        - ros2 launch av_recorder recorder.launch.py
+        - ros2 launch /home/ros/memo_ws/config/vectornav.launch.py
   - memo:
       layout: even-vertical
       panes:

@@ -24,6 +24,8 @@ build:
     - src/config_reader
     - src/livox_ros_driver2
     - src/joystick
+    - src/av_recorder
+    - src/vectornav
     # operator UI (websocket bridge + sensor health)
     - src/webviz
   packages-skip: &skip

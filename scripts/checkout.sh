@@ -35,11 +35,12 @@ clone_or_pull memo git@github.com:ut-amrl/amrl_msgs.git amrl_msgs
 # clone_or_pull utamrl_alphatruck git@github.com:ut-amrl/SuperOdom.git
 clone_or_pull ros2_avrecorder git@github.com:ut-amrl/joystick.git joystick
 clone_or_pull ros2 git@github.com:ut-amrl/k4a_ros.git k4a_ros
-clone_or_pull ros2_migration git@github.com:ut-amrl/graph_navigation.git graph_navigation
+clone_or_pull gps_navigation git@github.com:ut-amrl/graph_navigation.git graph_navigation
 clone_or_pull main git@github.com:artzha/memo.git memo
 clone_or_pull artzha/gps_navigation git@github.com:ut-amrl/webviz.git webviz
 clone_or_pull master git@github.com:artzha/av_recorder.git av_recorder
 clone_or_pull main git@github.com:ut-amrl/gps_phone_interface.git gps_phone_interface
+clone_or_pull ros2_fast git@github.com:ut-amrl/vectornav.git vectornav
 
 
 # spot_ros2 vendors spot_wrapper, synchros2 and spot_description as submodules.

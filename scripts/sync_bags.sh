@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-LOCAL_DIR="${1:-/spot_logs/arthurz}"
-REMOTE_USER_HOST="${2:-amrl_robot@robodata.csres.utexas.edu}"
-REMOTE_DIR="${3:-/robodata/spot_logs/arthurz/foresight_bags/experiment_logs}"
+LOCAL_DIR="${1:-/data/arthur/bags/}"
+# Use the SSH alias so ~/.ssh/config selects the robodata identity key.
+REMOTE_USER_HOST="${2:-amrl_robot@robodata}"
+REMOTE_DIR="${3:-/robodata/spot_logs/arthurz/memo_bags/}"
 
 # Optional: set a specific SSH private key by exporting SSH_KEY before running
 # Example:

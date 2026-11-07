@@ -267,6 +267,8 @@ RUN curl -sSL https://raw.githubusercontent.com/ros/rosdistro/master/ros.key \
         ros-${ROS_DISTRO}-rmw-cyclonedds-cpp \
         ros-${ROS_DISTRO}-tf2-ros \
         ros-${ROS_DISTRO}-rosbag2-storage-mcap \
+        ros-${ROS_DISTRO}-ros2bag \
+        ros-${ROS_DISTRO}-rosbag2-transport \
         ros-${ROS_DISTRO}-foxglove-bridge \
         ros-dev-tools \
         python3-colcon-common-extensions \
@@ -504,7 +506,8 @@ ENV CUDA_MODULE_LOADING=LAZY \
     HF_HOME=/home/${username}/.cache/huggingface \
     HUGGINGFACE_HUB_CACHE=/home/${username}/.cache/huggingface \
     ROS_DISTRO=${ROS_DISTRO} \
-    ROS_WORKSPACE=/home/${username}/${WS_NAME}
+    ROS_WORKSPACE=/home/${username}/${WS_NAME} \
+    MEMO_WORK_DIR=/home/${username}/${WS_NAME}/data
 
 # ROS environment for login shells. COLCON_DEFAULTS_FILE restricts discovery to
 # the packages listed there (see colcon_defaults.yaml); colcon builds with the
@@ -518,6 +521,7 @@ RUN printf '%s\n' \
     'source /opt/vn_ws/install/local_setup.bash' \
     '[ -f "$ROS_WORKSPACE/install/setup.bash" ] && source "$ROS_WORKSPACE/install/setup.bash"' \
     'export RMW_IMPLEMENTATION=${RMW_IMPLEMENTATION:-rmw_cyclonedds_cpp}' \
+    'export CYCLONEDDS_URI=${CYCLONEDDS_URI:-$ROS_WORKSPACE/config/cyclonedds.xml}' \
     'export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-0}' \
     'export COLCON_DEFAULTS_FILE=${COLCON_DEFAULTS_FILE:-$ROS_WORKSPACE/colcon_defaults.yaml}' \
     > /etc/profile.d/ros2.sh && chmod a+r /etc/profile.d/ros2.sh
