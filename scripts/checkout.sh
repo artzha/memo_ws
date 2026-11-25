@@ -40,8 +40,9 @@ clone_or_pull main git@github.com:artzha/memo.git memo
 clone_or_pull artzha/gps_navigation git@github.com:ut-amrl/webviz.git webviz
 clone_or_pull master git@github.com:artzha/av_recorder.git av_recorder
 clone_or_pull main git@github.com:ut-amrl/gps_phone_interface.git gps_phone_interface
+clone_or_pull jazzy_dev git@github.com:ut-amrl/cam_lidar_calibration.git
 clone_or_pull ros2_fast git@github.com:ut-amrl/vectornav.git vectornav
-
+clone_or_pull master git@github.com:ut-amrl/ironback_description.git
 
 # spot_ros2 vendors spot_wrapper, synchros2 and spot_description as submodules.
 if [ -d "$SRC_DIR/spot_ros2/.git" ]; then

@@ -1,14 +1,18 @@
 # colcon defaults for this workspace, picked up via COLCON_DEFAULTS_FILE
 # (/etc/profile.d/ros2.sh in docker/Dockerfile.thor_edgellm). Run colcon from
-# the workspace root.
+# the workspace root. Use scripts/build.sh (or make build) for compatible
+# Python symlink installs when the model environment has newer setuptools.
 #
 # base-paths lists exactly the packages to build; discovery from src/ would
 # also pick up src/foresight_public and anything else checked out there.
 # Drivers not checked out yet (scripts/checkout.sh) are skipped silently.
 # packages-skip drops spot_ros2's GUI and example packages: the image is headless.
 build:
+  symlink-install: true
   base-paths: &paths
     - src/amrl_msgs
+    - src/ironback_description
+    - src/cam_lidar_calibration
     - src/memo/memo_deployment
     # Foresight planner node (the package only; the repo root is a python package, not ROS)
     - src/foresight_public/legged_deployment

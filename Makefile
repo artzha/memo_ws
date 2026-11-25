@@ -11,4 +11,4 @@ build:
 		echo "Please install ROS2 and the colcon build tool before proceeding"; \
 		exit 1; \
 	fi; \
-	colcon build || exit 1
+	./scripts/build.sh || exit 1

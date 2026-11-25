@@ -1,3 +1,40 @@
+# Offline Memo development (Thor)
+
+The Thor image contains deployment dependencies, pymlg and the editable-build
+backend. `./container shell` registers `src/memo` in `/usr/bin/python3` from the
+mounted workspace without accessing package indexes, including in a fresh
+container after `./container restart`.
+
+Prepare once while connected (initialize pymlg first if needed):
+
+```bash
+git -C src/memo submodule update --init external/pymlg
+./container build --dockerfile docker/Dockerfile.thor_edgellm
+./container shell
+```
+
+Then edit Memo on the host as usual and restart the affected Python/ROS
+process. Editable installation uses the checkout directly, so ordinary Python
+changes need neither pip nor an image rebuild. For changes to package metadata
+or package layout, refresh the registration inside the container:
+
+```bash
+scripts/setup_memo.sh
+```
+
+New third-party dependencies must be installed before going offline. Add them
+to `src/memo/memo_deployment/requirements.txt` and rebuild the image while
+connected; Docker can reuse the earlier Edge-LLM/ROS layers. Changes to pymlg's
+native extension also need a rebuild. The build context includes only the
+requirements file and pymlg, so ordinary Memo edits do not invalidate layers.
+
+For an existing image, `scripts/setup_memo.sh --deps` inside the container
+installs the prerequisites while connected, without rebuilding. This is only
+for that running container: `./container` uses `docker run --rm`, so recreating
+it discards these installs. Use the updated image for offline deployments that
+need to survive container recreation. Shell startup never installs new
+dependencies from the network.
+
 # Deployment restart
 
 From a host terminal outside the deployment tmux session:

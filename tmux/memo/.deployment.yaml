@@ -13,6 +13,7 @@ windows:
       layout: tiled
       panes:
         - ros2 launch spot_driver spot_driver.launch.py config_file:=/home/ros/memo_ws/params/spot_driver.yaml
+        - ros2 launch ironback_description description.launch.py calibration_dir:=/home/ros/memo_ws/data/calibration/results/mission_20261107
         - ros2 launch spot_velodyne velodyne.launch.py device_ip:=192.168.50.201
         - ros2 run k4a_ros depth_to_lidar --points=false --depth=true
         - ros2 launch gps_phone_interface launch.py

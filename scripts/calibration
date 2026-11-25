@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Single workspace entry point for bag calibration and saved-result publishing.
+set -euo pipefail
+workspace=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+
+usage() {
+    cat <<'HELP'
+Usage:
+  scripts/calibration BAG [calibration options]
+  scripts/calibration bag BAG [calibration options]
+  scripts/calibration publish DIRECTORY [publishing options]
+
+Calibrate camera intrinsics, camera/LiDAR, and LiDAR/ground from one ROS 2 bag.
+Results: data/calibration/results/<bag-directory-name> (override with --output).
+Recorded CameraInfo is reused unless --recompute-intrinsics is supplied.
+
+Examples:
+  scripts/calibration /path/to/bag --background-start 181
+  scripts/calibration publish /path/to/results --dry-run
+  scripts/calibration publish /path/to/results --camera-info-topic /calibration/camera_info
+
+Full options: scripts/calibration bag --help
+              scripts/calibration publish --help
+
+Runs locally in ROS 2 Jazzy, otherwise in the existing memo_ws container.
+Set CALIBRATION_CONTAINER to select another running container.
+HELP
+}
+
+if [[ $# -eq 0 ]]; then
+    usage >&2
+    exit 2
+fi
+case "$1" in
+    -h|--help) usage; exit 0 ;;
+    publish) script_name=publish_calibration.py; shift ;;
+    bag) script_name=calibrate_bag.py; shift ;;
+    -*) echo "Unknown option: $1. Use --help for usage." >&2; exit 2 ;;
+    *) script_name=calibrate_bag.py ;;
+esac
+script="$workspace/src/cam_lidar_calibration/scripts/$script_name"
+if [[ ! -f "$script" ]]; then
+    echo "Missing calibration backend: $script. Clone ut-amrl/cam_lidar_calibration into src/cam_lidar_calibration." >&2
+    exit 1
+fi
+
+# Source in a fresh shell: ROS setup files need not support nounset.
+command=(bash -c
+    'set -e; source /opt/ros/jazzy/setup.bash; setup=$1; shift; if [[ -f "$setup" ]]; then source "$setup"; fi; exec python3 "$@"'
+    calibration "$workspace/install/setup.bash" "$script" "$@")
+if [[ "${ROS_DISTRO:-}" == jazzy ]]; then
+    exec "${command[@]}"
+fi
+exec docker exec --workdir "$PWD" "${CALIBRATION_CONTAINER:-memo_ws}" "${command[@]}"

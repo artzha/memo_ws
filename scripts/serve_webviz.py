@@ -15,6 +15,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 WS = os.path.realpath(os.path.join(os.path.dirname(__file__), ".."))
 TILES = os.path.join(WS, "data", "tiles")
 PAGE = os.path.join(WS, "src", "webviz")
+SATELLITE = os.path.join(WS, "data", "geolocalizer", "labeling", "tiles")
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -24,7 +25,12 @@ class Handler(SimpleHTTPRequestHandler):
 
     def translate_path(self, path):
         path = urllib.parse.unquote(urllib.parse.urlsplit(path).path)
-        root, rel = (TILES, path[len("/tiles/"):]) if path.startswith("/tiles/") else (PAGE, path)
+        if path.startswith("/tiles/"):
+            root, rel = TILES, path[len("/tiles/"):]
+        elif path.startswith("/satellite/"):
+            root, rel = SATELLITE, path[len("/satellite/"):]
+        else:
+            root, rel = PAGE, path
         rel = posixpath.normpath("/" + rel).lstrip("/")  # normpath of an absolute path drops any ".."
         return os.path.join(root, rel)
 
@@ -32,7 +38,7 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Origin", "*")
         if getattr(self, "_response_error", False):
             self.send_header("Cache-Control", "no-store")
-        elif self.path.startswith("/tiles/"):
+        elif self.path.startswith(("/tiles/", "/satellite/")):
             self.send_header("Cache-Control", "max-age=86400")
         super().end_headers()
 

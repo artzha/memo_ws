@@ -171,12 +171,12 @@ RUN git clone --branch "${EDGELLM_VERSION}" --depth 1 --recurse-submodules --sha
 # so its own install finds them satisfied. The "tools" extra is required rather
 # than "export": the visual-encoder export path imports nvidia-modelopt even for
 # unquantized FP16 checkpoints. nvidia-modelopt needs setuptools>=80, above
-# colcon-core's declared cap; colcon build (incl. --symlink-install) still works,
-# so `pip check` flagging it is expected.
+# colcon-core's declared cap. scripts/build.sh uses workspace-local setuptools
+# for Python symlink installs; `pip check` flagging the system version is expected.
 #
-# Only the heavy, version-coupled packages are baked. memo itself and its light
-# deps are installed from the bind-mounted checkout when the container starts
-# (scripts/setup_memo.sh), constrained to what is frozen here.
+# The heavy, version-coupled packages are frozen here. Deployment dependencies
+# are baked near the end; memo itself stays in the bind-mounted checkout
+# (scripts/setup_memo.sh). The dependency layers respect these constraints.
 #
 # This runs before ROS on purpose: pip owns /usr/local/lib/python3.12, apt then
 # owns /usr/lib/python3, and pip never has to uninstall an apt package.
@@ -454,6 +454,20 @@ COPY config/firefox_policies.json /usr/lib/firefox-esr/distribution/policies.jso
 
 RUN curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh
 
+# Deployment dependencies and editable-build tools are available without Wi-Fi.
+# Keep these COPYs late: dependency changes reuse the Edge-LLM/ROS layers above,
+# and changes to Memo's Python code do not affect the image at all.
+COPY src/memo/memo_deployment/requirements.txt /etc/memo/requirements.txt
+RUN pip install --no-cache-dir -c /etc/memo/constraints.txt \
+        -r /etc/memo/requirements.txt hatchling editables pybind11 wheel requests
+COPY src/memo/external/pymlg/ /tmp/memo-pymlg/
+# pymlg otherwise downloads Eigen from its setup.py, even without isolation.
+RUN EIGEN3_INCLUDE_DIR=/usr/include/eigen3 \
+    pip install --no-cache-dir --no-deps --no-build-isolation /tmp/memo-pymlg \
+ && rm -rf /tmp/memo-pymlg \
+ && python3 -c "import hatchling, editables, pymlg" \
+ && pip list --format=freeze --exclude-editable > /etc/memo/constraints.txt
+
 # --- User: the host's uid/gid, so files written into the bind mounts keep the host owner -----------------------
 # As docker/Dockerfile.orin: ./container passes the calling user's uid, gid and name. The base image already has a
 # uid-1000 user (`ubuntu`), which is renamed rather than duplicated. Here last among the slow layers, so a
@@ -527,7 +541,7 @@ RUN printf '%s\n' \
     > /etc/profile.d/ros2.sh && chmod a+r /etc/profile.d/ros2.sh
 
 # memo is never baked: the first login shell of each container installs it from
-# the bind-mounted checkout (editable, with its light runtime deps). The script
+# the bind-mounted checkout (editable, offline, without dependency resolution). The script
 # lives in the workspace so it can change without a rebuild.
 RUN printf '%s\n' \
     '[ -x "$ROS_WORKSPACE/scripts/setup_memo.sh" ] && "$ROS_WORKSPACE/scripts/setup_memo.sh" --if-needed' \

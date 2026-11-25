@@ -1,6 +1,14 @@
 # Build context is the workspace root. Keep it lean: data/ alone is tens of GB.
-# No image copies anything from src/: checkouts are bind-mounted at run time.
-src/
+# Only deployment dependencies enter the image; Memo stays bind-mounted.
+src/*
+!src/memo/
+src/memo/*
+!src/memo/memo_deployment/
+src/memo/memo_deployment/*
+!src/memo/memo_deployment/requirements.txt
+!src/memo/external/
+src/memo/external/*
+!src/memo/external/pymlg/
 data/
 build/
 install/
