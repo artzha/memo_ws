@@ -23,7 +23,7 @@ USER root
 # and the plugin are built: the plugin from the same tree is what the binding's
 # engines are built against.
 ENV EDGELLM_PYBIND_BUILD=${EDGELLM_ROOT}/build_pybind
-RUN pip install --no-cache-dir -c /etc/memo/constraints.txt pybind11==3.0.4 \
+RUN pip install --no-cache-dir -c /etc/memo/constraints.txt pybind11==3.1.0 \
  && cd "${EDGELLM_ROOT}" \
  && /usr/bin/cmake -S . -B "${EDGELLM_PYBIND_BUILD}" \
         -DCMAKE_BUILD_TYPE=Release \

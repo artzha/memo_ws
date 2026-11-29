@@ -16,6 +16,7 @@ export BUILDAH_FORMAT=docker
 
 # Initialize variables
 DOCKER_COMMAND=""
+NAVAGENT_EXEC_ENV=()
 CONTAINER_NAME=""
 CMD_TO_RUN=""
 HOST_FLAGS=""
@@ -90,6 +91,20 @@ while [[ $# -gt 0 ]]; do
     --dockerfile|-f)
       DOCKERFILE_REL="$2"
       shift 2
+      ;;
+    --navagent-selection|--navagent)
+      NAVAGENT_EXEC_ENV=(-e NAVAGENT_PROVIDER -e NAVAGENT_MODEL)
+      if [[ "$1" == --navagent ]]; then
+        # Only the policy and dashboard panes receive the selected provider's
+        # environment fallback. docker exec looks up these names in its environment.
+        navagent_provider=$(PYTHONPATH="$ROOT" python3 -c 'from navagent.settings import resolve_model; print(resolve_model()[0])') || exit 1
+        case "$navagent_provider" in
+          openai) NAVAGENT_EXEC_ENV+=(-e OPENAI_API_KEY) ;;
+          anthropic) NAVAGENT_EXEC_ENV+=(-e ANTHROPIC_API_KEY) ;;
+          gemini) NAVAGENT_EXEC_ENV+=(-e GEMINI_API_KEY -e GOOGLE_API_KEY) ;;
+        esac
+      fi
+      shift
       ;;
     *)
       # For cmd command, remaining args are the command to execute
@@ -429,7 +444,7 @@ dockershell() {
 }
 dockercmd() {
   RUNNING_CONTAINER=$(running_container)
-  docker exec "${WORKSPACE_ENV[@]}" -it $RUNNING_CONTAINER /bin/bash -l -c "$@"
+  docker exec "${WORKSPACE_ENV[@]}" "${NAVAGENT_EXEC_ENV[@]}" -it $RUNNING_CONTAINER /bin/bash -l -c "$@"
 }
 dockerpush() {
   local source_image="$CONTAINER_NAME"
