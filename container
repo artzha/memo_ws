@@ -8,7 +8,7 @@ _GID=$(id -g)
 _UID=$(id -u)
 _UNAME=$(id -un)
 
-USAGE="$0 [command: build|start|stop|restart|shell|cmd|rm|push] [--name container_name] [--repo dockerhub_user/repo] [--tag tag] [--dockerfile path]"
+USAGE="$0 [command: build|start|stop|restart|shell|cmd|rm|push|name] [--name container_name] [--image image_name] [-e|--env VAR[=VAL]] [--repo dockerhub_user/repo] [--tag tag] [--dockerfile path]"
 
 # Exported: the `RUN --mount=type=cache` steps need BuildKit.
 export DOCKER_BUILDKIT=1
@@ -16,8 +16,10 @@ export BUILDAH_FORMAT=docker
 
 # Initialize variables
 DOCKER_COMMAND=""
-NAVAGENT_EXEC_ENV=()
+EXTRA_EXEC_ENV=()
 CONTAINER_NAME=""
+IMAGE_NAME=""
+EXPLICIT_CONTAINER_NAME=0
 CMD_TO_RUN=""
 HOST_FLAGS=""
 DOCKER_REPO=""
@@ -78,6 +80,11 @@ while [[ $# -gt 0 ]]; do
   case $1 in
     --name|-n)
       CONTAINER_NAME="$2"
+      EXPLICIT_CONTAINER_NAME=1
+      shift 2
+      ;;
+    --image|-i)
+      IMAGE_NAME="$2"
       shift 2
       ;;
     --repo|-r)
@@ -92,19 +99,13 @@ while [[ $# -gt 0 ]]; do
       DOCKERFILE_REL="$2"
       shift 2
       ;;
-    --navagent-selection|--navagent)
-      NAVAGENT_EXEC_ENV=(-e NAVAGENT_PROVIDER -e NAVAGENT_MODEL)
-      if [[ "$1" == --navagent ]]; then
-        # Only the policy and dashboard panes receive the selected provider's
-        # environment fallback. docker exec looks up these names in its environment.
-        navagent_provider=$(PYTHONPATH="$ROOT" python3 -c 'from navagent.settings import resolve_model; print(resolve_model()[0])') || exit 1
-        case "$navagent_provider" in
-          openai) NAVAGENT_EXEC_ENV+=(-e OPENAI_API_KEY) ;;
-          anthropic) NAVAGENT_EXEC_ENV+=(-e ANTHROPIC_API_KEY) ;;
-          gemini) NAVAGENT_EXEC_ENV+=(-e GEMINI_API_KEY -e GOOGLE_API_KEY) ;;
-        esac
+    -e|--env)
+      if [[ $# -lt 2 ]]; then
+        echo "Missing argument for $1" >&2
+        exit 1
       fi
-      shift
+      EXTRA_EXEC_ENV+=(-e "$2")
+      shift 2
       ;;
     *)
       # For cmd command, remaining args are the command to execute
@@ -121,22 +122,57 @@ while [[ $# -gt 0 ]]; do
 done
 
 CONTAINER_NAME_FILE=$ROOT/config/name
+CONFIG_NAME=""
+if test -f "$CONTAINER_NAME_FILE"; then
+  CONFIG_NAME="$(<"$CONTAINER_NAME_FILE")"
+fi
 
-# If no custom name provided via command line, try to load from file
+# Detect git worktrees so they reuse the base workspace's image, shared data/,
+# and read-only ROS install/ underlay without clobbering the primary container.
+PRIMARY_WS="$ROOT"
+IS_WORKTREE=0
+if command -v git >/dev/null 2>&1 && git -C "$ROOT" rev-parse --git-common-dir >/dev/null 2>&1; then
+  _git_common_dir=$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
+  if [[ -n "$_git_common_dir" && "$(basename -- "$_git_common_dir")" == ".git" ]]; then
+    _candidate_ws=$(dirname -- "$_git_common_dir")
+    if [[ -d "$_candidate_ws" && "$_candidate_ws" != "$ROOT" ]]; then
+      PRIMARY_WS="$_candidate_ws"
+      IS_WORKTREE=1
+    fi
+  fi
+fi
+
+# Resolve container name and image name.
 if [ -z "$CONTAINER_NAME" ]; then
-  if test -f "$CONTAINER_NAME_FILE"; then
-    CONTAINER_NAME="$(cat $CONTAINER_NAME_FILE)"
-    # echo "Container name loaded from $CONTAINER_NAME_FILE: $CONTAINER_NAME"
+  if [ "$IS_WORKTREE" -eq 1 ] && [ -n "$CONFIG_NAME" ] && [ "$(basename -- "$ROOT")" != "$CONFIG_NAME" ]; then
+    CONTAINER_NAME="$(basename -- "$ROOT")"
+  else
+    CONTAINER_NAME="$CONFIG_NAME"
   fi
 fi
 
 if [ -z "$CONTAINER_NAME" ]; then
   echo "Please specify a container name."
   echo $USAGE
-  exit
+  exit 1
 fi
-if [[ ! -f $CONTAINER_NAME_FILE ]]; then
-  echo $CONTAINER_NAME > $CONTAINER_NAME_FILE
+if [[ ! -f "$CONTAINER_NAME_FILE" ]]; then
+  echo "$CONTAINER_NAME" > "$CONTAINER_NAME_FILE"
+fi
+
+if [ -z "$IMAGE_NAME" ]; then
+  if [ "$EXPLICIT_CONTAINER_NAME" -eq 1 ]; then
+    IMAGE_NAME="$CONTAINER_NAME"
+  elif [ "$IS_WORKTREE" -eq 1 ] && [ -n "$CONFIG_NAME" ]; then
+    IMAGE_NAME="$CONFIG_NAME"
+  else
+    IMAGE_NAME="$CONTAINER_NAME"
+  fi
+fi
+
+if [ "$DOCKER_COMMAND" = "name" ]; then
+  printf '%s\n' "$CONTAINER_NAME"
+  exit 0
 fi
 
 # Read SPOT_IP from config file
@@ -195,19 +231,13 @@ running_container() { docker container ls -q --filter name="^/${CONTAINER_NAME}$
 RUNNING_CONTAINER=$(running_container)
 
 EXEC="/bin/bash -l"
+WS_CONTAINER_PATH="/home/$_UNAME/$(basename -- "$ROOT")"
 # Workspace defaults for both new containers and exec sessions in existing images.
 WORKSPACE_ENV=(
-  -e "CYCLONEDDS_URI=${CYCLONEDDS_URI:-/home/$_UNAME/$(basename -- "$ROOT")/config/cyclonedds.xml}"
-  -e "MEMO_WORK_DIR=${MEMO_WORK_DIR:-/home/$_UNAME/$(basename -- "$ROOT")/data}"
+  -e "ROS_WORKSPACE=$WS_CONTAINER_PATH"
+  -e "CYCLONEDDS_URI=${CYCLONEDDS_URI:-$WS_CONTAINER_PATH/config/cyclonedds.xml}"
+  -e "MEMO_WORK_DIR=${MEMO_WORK_DIR:-$WS_CONTAINER_PATH/data}"
 )
-MOUNT_DATA=""
-# Filter out non-existent mounts
-VALID_MOUNT_DATA=""
-# Use a while loop with a file descriptor to preserve variable scope if needed (though straight string split is okay here)
-# echo "$MOUNT_DATA" could contain newlines or spaces. We built it with spaces.
-# Let's rebuild the loop to check each -v flag.
-
-# We will iterate through the original lines again to be safe and clear
 MOUNT_DATA=""
 while read -r line; do
     # Skip Jetson-specific mounts if not on Jetson
@@ -231,14 +261,7 @@ while read -r line; do
 
     # Check if it's a bind mount definition
     if [[ "$EXPANDED_LINE" == -v* ]]; then
-        # Extract host path: remove leading -v and space, then cut before the colon
-        # Handle cases like "-v /host/path:/container/path"
-        # CLEAN_LINE=${EXPANDED_LINE#-v }
-        # HOST_PATH=${CLEAN_LINE%%:*}
-        # Or simpler:
         host_path=$(echo "$EXPANDED_LINE" | sed -E 's/^-v\s+([^:]+):.*/\1/')
-        
-        # Check existence
         if [ -e "$host_path" ]; then
              MOUNT_DATA="${MOUNT_DATA} ${EXPANDED_LINE}"
         else
@@ -249,6 +272,25 @@ while read -r line; do
         MOUNT_DATA="${MOUNT_DATA} ${EXPANDED_LINE}"
     fi
 done < "$ROOT/config/mounts"
+
+# When running from a git worktree, mount the primary workspace read-only as a
+# ROS install/ underlay and share large read-only data subdirectories that are
+# empty or absent in the worktree.
+if [ "$IS_WORKTREE" -eq 1 ]; then
+    PRIMARY_WS_CONTAINER_PATH="/home/$_UNAME/$(basename -- "$PRIMARY_WS")"
+    WORKSPACE_ENV+=(-e "MEMO_BASE_WORKSPACE=$PRIMARY_WS_CONTAINER_PATH")
+    MOUNT_DATA="${MOUNT_DATA} -v ${PRIMARY_WS}:${PRIMARY_WS_CONTAINER_PATH}:ro"
+    for _shared_rel in osrm tiles calibration geolocalizer/labeling/tiles edgellm_serve; do
+        _local_dir="$ROOT/data/$_shared_rel"
+        _shared_dir="$PRIMARY_WS/data/$_shared_rel"
+        if [[ -d "$_shared_dir" ]] && [[ -n "$(ls -A "$_shared_dir" 2>/dev/null)" ]]; then
+            if [[ ! -d "$_local_dir" ]] || [[ -z "$(ls -A "$_local_dir" 2>/dev/null)" ]]; then
+                mkdir -p "$_local_dir"
+                MOUNT_DATA="${MOUNT_DATA} -v ${_shared_dir}:${WS_CONTAINER_PATH}/data/${_shared_rel}:ro"
+            fi
+        fi
+    done
+fi
 
 PORT_DATA=""
 while read -r line; do
@@ -363,17 +405,27 @@ dockerbuild() {
     --build-arg BASE_STAGE_NAME=$BASE_STAGE_NAME \
     --build-arg BLACKWELL_GPU=$BLACKWELL_GPU \
     --build-arg WS_NAME="$(basename -- "$ROOT")" \
-    -t $CONTAINER_NAME \
-    -f "$CONTAINER_FILE" $ROOT \
+    -t "$IMAGE_NAME" \
+    -f "$CONTAINER_FILE" "$ROOT" \
     --progress=plain
 }
 dockerprune() {
   docker image prune -f
 }
 dockerrun() {
-  # Retry docker run up to 3 times to avoid race when multiple processes try to
-  # create the same container name concurrently. If another process created
-  # the container between attempts, consider that a success.
+  RUNNING_CONTAINER=$(running_container)
+  if [[ -n "$RUNNING_CONTAINER" ]]; then
+    echo "Container $CONTAINER_NAME is already running with ID $RUNNING_CONTAINER"
+    return 0
+  fi
+  # Clean up any exited container with the same name before creating a fresh one.
+  local stopped_id
+  stopped_id=$(docker container ls -aq --filter name="^/${CONTAINER_NAME}$" --filter status=exited)
+  if [[ -n "$stopped_id" ]]; then
+    docker rm "$stopped_id" >/dev/null 2>&1 || true
+  fi
+  # Retry docker run up to 5 times to avoid races when multiple processes try to
+  # create the same container name concurrently.
   local max_attempts=5
   local attempt=1
   # Prepare environment flags
@@ -405,7 +457,8 @@ dockerrun() {
       --ulimit stack=67108864 \
       $env_flags \
       "${WORKSPACE_ENV[@]}" \
-      -it -d --name=$CONTAINER_NAME $CONTAINER_NAME $HOST_EXEC; then
+      -w "$WS_CONTAINER_PATH" \
+      -it -d --name="$CONTAINER_NAME" "$IMAGE_NAME" $HOST_EXEC; then
       # started successfully
       RUNNING_CONTAINER=$(running_container)
       break
@@ -413,7 +466,7 @@ dockerrun() {
       rc=$?
       # Check if container exists now (another parallel process started it)
       RUNNING_CONTAINER=$(running_container)
-      if [[ ! -z "$RUNNING_CONTAINER" ]]; then
+      if [[ -n "$RUNNING_CONTAINER" ]]; then
         echo "Container $CONTAINER_NAME is already running (detected after failed run)."
         break
       fi
@@ -430,24 +483,29 @@ dockerrun() {
 }
 dockerstop() {
   # Find any container with the name, running or stopped
-  local container_id=$(docker container ls -aq --filter name="^/${CONTAINER_NAME}$")
-  if [[ ! -z "$container_id" ]]; then
+  local container_id
+  container_id=$(docker container ls -aq --filter name="^/${CONTAINER_NAME}$")
+  if [[ -n "$container_id" ]]; then
     echo "Stopping and removing container $CONTAINER_NAME ($container_id)..."
-    docker stop $container_id >/dev/null 2>&1 || true
-    docker rm $container_id >/dev/null 2>&1 || true
+    docker stop "$container_id" >/dev/null 2>&1 || true
+    docker rm "$container_id" >/dev/null 2>&1 || true
   else
     echo "$CONTAINER_NAME is not running or does not exist"
   fi
 }
 dockershell() {
-  docker exec "${WORKSPACE_ENV[@]}" -it $RUNNING_CONTAINER $EXEC
+  docker exec -w "$WS_CONTAINER_PATH" "${WORKSPACE_ENV[@]}" "${EXTRA_EXEC_ENV[@]}" -it "$RUNNING_CONTAINER" $EXEC
 }
 dockercmd() {
   RUNNING_CONTAINER=$(running_container)
-  docker exec "${WORKSPACE_ENV[@]}" "${NAVAGENT_EXEC_ENV[@]}" -it $RUNNING_CONTAINER /bin/bash -l -c "$@"
+  local tty_flags=(-i)
+  if [[ -t 0 && -t 1 ]]; then
+    tty_flags=(-it)
+  fi
+  docker exec -w "$WS_CONTAINER_PATH" "${WORKSPACE_ENV[@]}" "${EXTRA_EXEC_ENV[@]}" "${tty_flags[@]}" "$RUNNING_CONTAINER" /bin/bash -l -c "$@"
 }
 dockerpush() {
-  local source_image="$CONTAINER_NAME"
+  local source_image="$IMAGE_NAME"
   local target_image=""
   local dockerhub_username=""
 
@@ -539,7 +597,7 @@ case $DOCKER_COMMAND in
     ;;
   rm)
     dockerstop
-    docker rmi $CONTAINER_NAME || echo "Image $CONTAINER_NAME does not exist"
+    docker rmi "$IMAGE_NAME" || echo "Image $IMAGE_NAME does not exist"
     ;;
   push)
     dockerpush

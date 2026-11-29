@@ -1,0 +1,380 @@
+"""Stateless, provider-native multimodal conversations for local MCP tools."""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from collections.abc import Sequence
+from copy import deepcopy
+from dataclasses import dataclass
+import json
+from typing import Any
+
+
+VALID_TOOL_NAMES: frozenset[str] = frozenset(("observe", "step"))
+
+
+@dataclass
+class ToolCall:
+    """Validated navigation tool invocation returned by a provider."""
+
+    id: str
+    name: str
+    arguments: dict[str, Any]
+
+    def __post_init__(self) -> None:
+        if (
+            not isinstance(self.id, str)
+            or not self.id
+            or self.name not in VALID_TOOL_NAMES
+            or not isinstance(self.arguments, dict)
+        ):
+            raise ValueError("Malformed or unknown navigation tool call")
+
+
+def one_call(items: Any, kind: str) -> dict[str, Any]:
+    """Ensure the provider emitted exactly one tool call of type ``kind``."""
+    if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+        raise ValueError("Provider returned invalid output items")
+    calls = [item for item in items if item.get("type") == kind]
+    if len(calls) != 1:
+        raise ValueError("Expected exactly one navigation tool call")
+    return calls[0]
+
+
+def content_blocks(parts: Sequence[Any], provider: str) -> list[dict[str, Any]]:
+    """Convert MCP content parts into provider-native text and image blocks."""
+    blocks: list[dict[str, Any]] = []
+    for part in parts:
+        if part.type == "text":
+            blocks.append(
+                {
+                    "type": "input_text" if provider == "openai" else "text",
+                    "text": part.text,
+                }
+            )
+        elif part.type != "image":
+            raise ValueError("Unsupported navigation observation content")
+        elif provider == "openai":
+            blocks.append(
+                {
+                    "type": "input_image",
+                    "detail": "auto",
+                    "image_url": f"data:{part.mimeType};base64,{part.data}",
+                }
+            )
+        elif provider == "anthropic":
+            blocks.append(
+                {
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": part.mimeType,
+                        "data": part.data,
+                    },
+                }
+            )
+        else:
+            blocks.append(
+                {
+                    "type": "image",
+                    "mime_type": part.mimeType,
+                    "data": part.data,
+                }
+            )
+    return blocks
+
+
+def function_declaration(tool: Any) -> dict[str, Any]:
+    """Build a function-tool declaration shared by Gemini and OpenAI."""
+    return {
+        "type": "function",
+        "name": tool.name,
+        "description": tool.description,
+        "parameters": tool.inputSchema,
+    }
+
+
+def anthropic_input_schema(tool: Any) -> dict[str, Any]:
+    """Relax array length bounds for Anthropic's strict tool decoder.
+
+    Claude's strict decoder accepts nested numeric arrays but rejects ``minItems``
+    / ``maxItems``. The local MCP server still enforces the exact 16x4 shape.
+    """
+    if tool.name != "step":
+        return tool.inputSchema
+
+    schema = deepcopy(tool.inputSchema)
+    actions = schema["properties"]["actions"]
+    for axis in (actions, actions["items"]):
+        del axis["minItems"], axis["maxItems"]
+    return schema
+
+
+def _collect_text_fragments(value: Any) -> list[str]:
+    """Extract non-empty text strings from nested provider summary structures."""
+    fragments: list[str] = []
+    if isinstance(value, str):
+        cleaned = value.strip()
+        if cleaned:
+            fragments.append(cleaned)
+    elif isinstance(value, list):
+        for entry in value:
+            fragments.extend(_collect_text_fragments(entry))
+    elif isinstance(value, dict):
+        for key in ("text", "thinking", "thought", "summary"):
+            if key in value:
+                fragments.extend(_collect_text_fragments(value[key]))
+    return fragments
+
+
+class ProviderConversation(ABC):
+    """Common interface for stateless multi-turn provider tool conversations."""
+
+    url: str
+    history: list[dict[str, Any]]
+    body: dict[str, Any]
+
+    @staticmethod
+    @abstractmethod
+    def headers(key: str) -> dict[str, str]:
+        """HTTP authentication headers for a single request."""
+
+    @abstractmethod
+    def receive(self, body: dict[str, Any]) -> ToolCall:
+        """Validate a provider response, append assistant turn to history, and return its tool call."""
+
+    @abstractmethod
+    def tool_result(self, call: ToolCall, parts: Sequence[Any]) -> None:
+        """Append the local MCP tool result to the conversation history."""
+
+    @abstractmethod
+    def trace_metadata(self) -> dict[str, Any]:
+        """Return provider-specific request configuration for trajectory logging."""
+
+    @abstractmethod
+    def extract_thinking(self, body: dict[str, Any]) -> list[str]:
+        """Extract human-readable reasoning or thinking text from a provider response."""
+
+
+class GeminiInteractions(ProviderConversation):
+    """Google Gemini Interactions API conversation."""
+
+    url = "https://generativelanguage.googleapis.com/v1/interactions"
+
+    def __init__(
+        self,
+        model: str,
+        instruction: str,
+        tools: Sequence[Any],
+        observation: Sequence[Any],
+    ) -> None:
+        self.history = [{"type": "user_input", "content": content_blocks(observation, "gemini")}]
+        self.body = {
+            "model": model,
+            "system_instruction": instruction,
+            "input": self.history,
+            "tools": [function_declaration(tool) for tool in tools],
+            "store": False,
+            "generation_config": {"tool_choice": "validated"},
+        }
+        if model == "gemini-4-hydrogen":
+            # Preserve the deployed Hydrogen latency setting. Other models may not
+            # accept a thinking_level parameter.
+            self.body["generation_config"]["thinking_level"] = "low"
+
+    @staticmethod
+    def headers(key: str) -> dict[str, str]:
+        return {"x-goog-api-key": key}
+
+    def receive(self, body: dict[str, Any]) -> ToolCall:
+        if body.get("status") not in ("requires_action", "completed"):
+            raise ValueError("Gemini interaction did not complete a tool call")
+        steps = body.get("steps")
+        call = one_call(steps, "function_call")
+        self.history.extend(steps)  # Preserve signed thought steps verbatim.
+        return ToolCall(call.get("id"), call.get("name"), call.get("arguments"))
+
+    def tool_result(self, call: ToolCall, parts: Sequence[Any]) -> None:
+        self.history.append(
+            {
+                "type": "function_result",
+                "name": call.name,
+                "call_id": call.id,
+                "result": content_blocks(parts, "gemini"),
+            }
+        )
+
+    def trace_metadata(self) -> dict[str, Any]:
+        return {"generation_config": deepcopy(self.body.get("generation_config"))}
+
+    def extract_thinking(self, body: dict[str, Any]) -> list[str]:
+        steps = body.get("steps")
+        if not isinstance(steps, list):
+            return []
+        thoughts: list[str] = []
+        for item in steps:
+            if not isinstance(item, dict):
+                continue
+            item_type = item.get("type")
+            if item_type == "thought":
+                thoughts.extend(_collect_text_fragments(item))
+            elif item_type == "model_output":
+                thoughts.extend(_collect_text_fragments(item.get("content")))
+        return thoughts
+
+
+class OpenAIResponses(ProviderConversation):
+    """OpenAI Responses API conversation."""
+
+    url = "https://api.openai.com/v1/responses"
+
+    def __init__(
+        self,
+        model: str,
+        instruction: str,
+        tools: Sequence[Any],
+        observation: Sequence[Any],
+    ) -> None:
+        self.history = [{"role": "user", "content": content_blocks(observation, "openai")}]
+        self.body = {
+            "model": model,
+            "instructions": instruction,
+            "input": self.history,
+            "store": False,
+            "include": ["reasoning.encrypted_content"],
+            "parallel_tool_calls": False,
+            "tool_choice": "required",
+            "tools": [{**function_declaration(tool), "strict": True} for tool in tools],
+        }
+
+    @staticmethod
+    def headers(key: str) -> dict[str, str]:
+        return {"Authorization": f"Bearer {key}"}
+
+    def receive(self, body: dict[str, Any]) -> ToolCall:
+        if body.get("status") != "completed":
+            raise ValueError("OpenAI response did not complete a tool call")
+        output = body.get("output")
+        call = one_call(output, "function_call")
+        # Stateless continuations replay every output item, including encrypted reasoning.
+        self.history.extend(output)
+        arguments = call.get("arguments")
+        if not isinstance(arguments, str):
+            raise ValueError("OpenAI function arguments must be a JSON string")
+        return ToolCall(call.get("call_id"), call.get("name"), json.loads(arguments))
+
+    def tool_result(self, call: ToolCall, parts: Sequence[Any]) -> None:
+        self.history.append(
+            {
+                "type": "function_call_output",
+                "call_id": call.id,
+                "output": content_blocks(parts, "openai"),
+            }
+        )
+
+    def trace_metadata(self) -> dict[str, Any]:
+        return {
+            "include": deepcopy(self.body.get("include")),
+            "parallel_tool_calls": self.body.get("parallel_tool_calls"),
+            "tool_choice": self.body.get("tool_choice"),
+        }
+
+    def extract_thinking(self, body: dict[str, Any]) -> list[str]:
+        output = body.get("output")
+        if not isinstance(output, list):
+            return []
+        thoughts: list[str] = []
+        for item in output:
+            if not isinstance(item, dict):
+                continue
+            item_type = item.get("type")
+            if item_type == "reasoning":
+                thoughts.extend(_collect_text_fragments(item.get("summary")))
+            elif item_type == "message":
+                thoughts.extend(_collect_text_fragments(item.get("content")))
+        return thoughts
+
+
+class AnthropicMessages(ProviderConversation):
+    """Anthropic Messages API conversation."""
+
+    url = "https://api.anthropic.com/v1/messages"
+
+    def __init__(
+        self,
+        model: str,
+        instruction: str,
+        tools: Sequence[Any],
+        observation: Sequence[Any],
+    ) -> None:
+        self.history = [{"role": "user", "content": content_blocks(observation, "anthropic")}]
+        self.body = {
+            "model": model,
+            "system": instruction,
+            "messages": self.history,
+            "max_tokens": 4096,
+            "tools": [
+                {
+                    "name": tool.name,
+                    "description": tool.description,
+                    "strict": True,
+                    "input_schema": anthropic_input_schema(tool),
+                }
+                for tool in tools
+            ],
+            "tool_choice": {"type": "auto", "disable_parallel_tool_use": True},
+        }
+
+    @staticmethod
+    def headers(key: str) -> dict[str, str]:
+        return {"x-api-key": key, "anthropic-version": "2023-06-01"}
+
+    def receive(self, body: dict[str, Any]) -> ToolCall:
+        if body.get("stop_reason") != "tool_use":
+            raise ValueError("Anthropic message did not complete a tool call")
+        content = body.get("content")
+        call = one_call(content, "tool_use")
+        self.history.append({"role": "assistant", "content": content})
+        return ToolCall(call.get("id"), call.get("name"), call.get("input"))
+
+    def tool_result(self, call: ToolCall, parts: Sequence[Any]) -> None:
+        self.history.append(
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": call.id,
+                        "content": content_blocks(parts, "anthropic"),
+                    }
+                ],
+            }
+        )
+
+    def trace_metadata(self) -> dict[str, Any]:
+        return {
+            "max_tokens": self.body.get("max_tokens"),
+            "tool_choice": deepcopy(self.body.get("tool_choice")),
+        }
+
+    def extract_thinking(self, body: dict[str, Any]) -> list[str]:
+        content = body.get("content")
+        if not isinstance(content, list):
+            return []
+        thoughts: list[str] = []
+        for item in content:
+            if not isinstance(item, dict):
+                continue
+            item_type = item.get("type")
+            if item_type == "thinking":
+                thoughts.extend(_collect_text_fragments(item.get("thinking")))
+            elif item_type == "text":
+                thoughts.extend(_collect_text_fragments(item.get("text")))
+        return thoughts
+
+
+CONVERSATIONS: dict[str, type[ProviderConversation]] = {
+    "gemini": GeminiInteractions,
+    "openai": OpenAIResponses,
+    "anthropic": AnthropicMessages,
+}

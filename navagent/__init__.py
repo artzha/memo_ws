@@ -1,1 +1,0 @@
-"""NavAgent multimodal navigation harness."""

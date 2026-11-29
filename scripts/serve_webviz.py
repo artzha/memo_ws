@@ -9,6 +9,7 @@ Then open http://<robot>:10273/webviz.html#health.
 import argparse
 import os
 import posixpath
+import signal
 import urllib.parse
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
@@ -63,11 +64,18 @@ def main(handler=Handler):
     if not os.path.isdir(TILES):
         print(f"warning: {TILES} missing; run scripts/build_map_tiles.sh")
     server = ThreadingHTTPServer((args.bind, args.port), handler)
-    print(f"webviz: http://{args.bind}:{args.port}/webviz.html#health")
+
+    def _handle_sigterm(_signum, _frame):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, _handle_sigterm)
+    print(f"webviz: http://{args.bind}:{args.port}/webviz.html#health", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
+    finally:
+        server.server_close()
 
 
 if __name__ == "__main__":
