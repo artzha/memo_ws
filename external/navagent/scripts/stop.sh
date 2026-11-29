@@ -5,6 +5,7 @@ set -euo pipefail
 NAVAGENT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 WORKSPACE_DIR=$(cd -- "$NAVAGENT_DIR/../.." && pwd)
 
+navagent_container="${NAVAGENT_CONTAINER_NAME:-navagent}"
 workspace_container=$("$WORKSPACE_DIR/container" name)
 config_container=$(<"$WORKSPACE_DIR/config/name")
 # socket:session pairs driven by the containers stopped here.
@@ -68,7 +69,7 @@ workload_pids() {
 # Deduplicate target containers (including legacy navagent-gemini-live if still running).
 declare -A seen=()
 containers=()
-for candidate in "$workspace_container" "$config_container" navagent-gemini-live; do
+for candidate in "$navagent_container" "$workspace_container" "$config_container" navagent-gemini-live; do
     if [[ -n "$candidate" && -z "${seen[$candidate]:-}" ]] && is_running "$candidate"; then
         seen[$candidate]=1
         containers+=("$candidate")

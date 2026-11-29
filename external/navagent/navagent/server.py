@@ -24,6 +24,7 @@ from .trajectories import QueryCache, TrajectoryLogger, default_trajectory_log_p
 logger = logging.getLogger(__name__)
 
 MAX_PLAN_REQUEST_BYTES: int = 2 * 1024 * 1024
+MAX_KEY_REQUEST_BYTES: int = 4096
 
 
 class BadRequestError(ValueError):
@@ -85,6 +86,11 @@ class PolicyHandler(BaseHTTPRequestHandler):
     disable_nagle_algorithm = True
     server: PolicyServer
 
+    def log_message(self, format: str, *args: Any) -> None:
+        if getattr(self, "path", "").startswith("/api-key"):
+            return
+        super().log_message(format, *args)
+
     def reply(self, status: int, payload: dict[str, Any]) -> None:
         body = json.dumps(payload, allow_nan=False).encode("utf-8")
         self.send_response(status)
@@ -115,7 +121,32 @@ class PolicyHandler(BaseHTTPRequestHandler):
             },
         )
 
+    def _handle_set_api_key(self) -> None:
+        """Accept an in-memory API key update over loopback (never written to disk)."""
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if not 2 <= size <= MAX_KEY_REQUEST_BYTES:
+                raise ValueError("invalid key payload length")
+            raw = self.rfile.read(size)
+            if len(raw) != size:
+                raise ValueError("truncated key payload")
+            payload = json.loads(raw.decode("utf-8"))
+            if not isinstance(payload, dict) or payload.keys() != {"provider", "api_key"}:
+                raise ValueError("unexpected key payload")
+            policy = self.server.runtime
+            if payload["provider"] != policy.provider:
+                self.reply(409, {"error": "The active provider changed. Reload the dashboard."})
+                return
+            policy.set_api_key(payload["api_key"])
+        except (ValueError, UnicodeDecodeError, RecursionError):
+            self.reply(400, {"error": "Enter a single-line API key without spaces."})
+            return
+        self.reply(200, {"provider": policy.provider, "model": policy.model, "configured": True})
+
     def do_POST(self) -> None:
+        if self.path == "/api-key":
+            self._handle_set_api_key()
+            return
         if self.path != "/plan":
             self.close_connection = True
             self.reply(404, {"error": "unknown endpoint"})

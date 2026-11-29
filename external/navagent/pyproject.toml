@@ -16,6 +16,7 @@ dev = ["pytest>=7", "ruff>=0.4"]
 navagent-policy = "navagent.server:main"
 navagent-dashboard = "navagent.dashboard:main"
 navagent-vlm-plan = "navagent.vlm_plan_node:main"
+navagent-replan-gate = "navagent.replan_gate:main"
 navagent-trials = "navagent.trials:main"
 navagent-latency = "navagent.measure_latency:main"
 

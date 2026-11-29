@@ -54,4 +54,7 @@ for optional_var in NAVAGENT_CALIBRATION_DIR NAVAGENT_VELODYNE_IP NAVAGENT_TIMEO
     fi
 done
 
-exec "$WORKSPACE_DIR/container" cmd "${env_flags[@]}" "external/navagent/scripts/run.sh $service"
+CONTAINER_NAME="${NAVAGENT_CONTAINER_NAME:-navagent}"
+IMAGE_NAME="${NAVAGENT_IMAGE_NAME:-$(<"$WORKSPACE_DIR/config/name")}"
+
+exec "$WORKSPACE_DIR/container" cmd --name "$CONTAINER_NAME" --image "$IMAGE_NAME" "${env_flags[@]}" "external/navagent/scripts/run.sh $service"

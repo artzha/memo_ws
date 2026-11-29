@@ -562,18 +562,7 @@ case $DOCKER_COMMAND in
     dockerrun
     ;;
   stop)
-    if [[ ! -z "$RUNNING_CONTAINER" ]]; then
-      docker stop $RUNNING_CONTAINER
-      docker rm $RUNNING_CONTAINER
-    else
-      echo "$CONTAINER_NAME is not running"
-      # Check if there's a stopped container with the same name and remove it
-      STOPPED_CONTAINER=$(docker container ls -aq --filter name="^/${CONTAINER_NAME}$")
-      if [[ ! -z "$STOPPED_CONTAINER" ]]; then
-        echo "Removing stopped container $CONTAINER_NAME"
-        docker rm $STOPPED_CONTAINER
-      fi
-    fi
+    dockerstop
     ;;
   restart)
     dockerstop

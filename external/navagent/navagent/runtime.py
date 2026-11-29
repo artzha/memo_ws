@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from copy import deepcopy
 from dataclasses import dataclass
 import math
+import threading
 import time
 from typing import Any
 
@@ -14,7 +15,7 @@ import httpx
 from mcp.shared.memory import create_connected_server_and_client_session
 import numpy as np
 
-from .credentials import read_api_key
+from .credentials import read_api_key, validate_api_key
 from .providers import CONVERSATIONS, ProviderConversation
 from .tools import ACTION_HORIZON, DT, HEIGHT, WIDTH, PlanTools, observation_blocks
 from .trajectories import (
@@ -94,7 +95,8 @@ class NavAgentRuntime:
         transport: httpx.AsyncBaseTransport | None = None,
         cache: QueryCache | None = None,
     ) -> None:
-        self._explicit_key = api_key
+        self._key_lock = threading.Lock()
+        self._explicit_key = validate_api_key(api_key) if api_key is not None else None
         if provider not in CONVERSATIONS:
             raise ValueError("Choose the gemini, openai or anthropic provider")
         if not isinstance(model, str) or not model.strip() or model.strip() != model:
@@ -114,10 +116,20 @@ class NavAgentRuntime:
         self.transport = transport
         self.cache = cache
 
+    def set_api_key(self, api_key: str) -> None:
+        """Store a validated API key in process memory only (never written to disk)."""
+        validated = validate_api_key(api_key)
+        with self._key_lock:
+            self._explicit_key = validated
+
     def _current_key(self) -> str | None:
+        with self._key_lock:
+            memory_key = self._explicit_key
+        if memory_key:
+            return memory_key
         try:
-            return self._explicit_key or read_api_key(self.provider)
-        except (OSError, ValueError):
+            return read_api_key(self.provider)
+        except ValueError:
             return None
 
     @property

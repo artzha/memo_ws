@@ -10,9 +10,12 @@ export ROS_WORKSPACE="$WORKSPACE_DIR"
 # Layer the base workspace install/ underlay when running inside a git worktree so
 # driver packages built only in the primary workspace (e.g., ironback_description,
 # spot_velodyne, gps_phone_interface) are available while this worktree's install/
-# always takes precedence.
+# always takes precedence in AMENT_PREFIX_PATH, LD_LIBRARY_PATH, and PYTHONPATH.
 if [[ -n "${MEMO_BASE_WORKSPACE:-}" && -f "$MEMO_BASE_WORKSPACE/install/local_setup.bash" ]]; then
     unset AMENT_PREFIX_PATH CMAKE_PREFIX_PATH COLCON_PREFIX_PATH
+    LD_LIBRARY_PATH=$(printf '%s' "${LD_LIBRARY_PATH:-}" | tr ':' '\n' | grep -v "^$WORKSPACE_DIR/install/" | paste -sd: -)
+    PYTHONPATH=$(printf '%s' "${PYTHONPATH:-}" | tr ':' '\n' | grep -v "^$WORKSPACE_DIR/install/" | paste -sd: -)
+    export LD_LIBRARY_PATH PYTHONPATH
     source "/opt/ros/${ROS_DISTRO:-jazzy}/setup.bash"
     for _opt_ws in /opt/cv_bridge_ws /opt/bosdyn_ws /opt/vn_ws; do
         [[ -f "$_opt_ws/install/local_setup.bash" ]] && source "$_opt_ws/install/local_setup.bash"
@@ -109,7 +112,8 @@ case "$1" in
 
     # --- Dashboard & operator UI ---
     bridge)
-        exec ros2 run webviz websocket
+        exec ros2 run webviz websocket \
+            --config_file="$NAVAGENT_DIR/config/webviz.lua"
         ;;
     dashboard)
         if [[ ! -x "$VENV_DIR/bin/navagent-dashboard" ]]; then
@@ -117,7 +121,8 @@ case "$1" in
             exit 1
         fi
         exec "$VENV_DIR/bin/navagent-dashboard" \
-            --page-root "$WORKSPACE_DIR/src/webviz"
+            --page-root "$WORKSPACE_DIR/src/webviz" \
+            --overlay-root "$NAVAGENT_DIR/web"
         ;;
     kiosk)
         exec "$WORKSPACE_DIR/scripts/open_dashboard.sh" --tab robot

@@ -204,6 +204,7 @@ def run_test(bag):
                 str(sibling_launch),
                 "namespace:=/navagent",
                 "use_sim_time:=true",
+                "enable_replan_gate:=false",
                 "enable_vlm_plan_pub:=false",
             ],
         ]

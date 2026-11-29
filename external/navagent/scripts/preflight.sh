@@ -35,13 +35,15 @@ fi
 # Validate NAVAGENT_PROVIDER / NAVAGENT_MODEL before starting any robot processes.
 PYTHONPATH="$NAVAGENT_DIR" python3 -c 'from navagent.settings import resolve_model; resolve_model()'
 
-CONTAINER_NAME=$("$WORKSPACE_DIR/container" name)
 CONFIG_NAME=$(<"$WORKSPACE_DIR/config/name")
+CONTAINER_NAME="${NAVAGENT_CONTAINER_NAME:-navagent}"
+IMAGE_NAME="${NAVAGENT_IMAGE_NAME:-$CONFIG_NAME}"
+WORKTREE_CONTAINER=$("$WORKSPACE_DIR/container" name)
 
 # Collect unique candidate containers that could hold an active robot deployment.
 declare -A seen=()
 check_containers=()
-for candidate in "$CONTAINER_NAME" "$CONFIG_NAME" navagent-gemini-live; do
+for candidate in "$CONTAINER_NAME" "$CONFIG_NAME" "$WORKTREE_CONTAINER" navagent-gemini-live; do
     if [[ -n "$candidate" && -z "${seen[$candidate]:-}" ]]; then
         seen[$candidate]=1
         check_containers+=("$candidate")
@@ -75,11 +77,11 @@ mkdir -p "$WORKSPACE_DIR/data/navagent/trajectories"
 
 # Start the single unified container once here to eliminate parallel docker-run races
 # when tmuxinator opens all panes simultaneously.
-"$WORKSPACE_DIR/container" start >/dev/null
+"$WORKSPACE_DIR/container" start --name "$CONTAINER_NAME" --image "$IMAGE_NAME" >/dev/null
 
 # Verify required pedestrian routing and calibration files inside the running container.
 CALIBRATION_REL="${NAVAGENT_CALIBRATION_DIR:-data/calibration/results/mission_20261107}"
-"$WORKSPACE_DIR/container" cmd \
+"$WORKSPACE_DIR/container" cmd --name "$CONTAINER_NAME" --image "$IMAGE_NAME" \
     "test -f \"\$ROS_WORKSPACE/data/osrm/texas_foot_mld/texas-latest.osrm.partition\" && test -d \"\$ROS_WORKSPACE/$CALIBRATION_REL\"" \
     || {
         echo "Missing OSRM map data or calibration directory ($CALIBRATION_REL) inside container $CONTAINER_NAME." >&2
@@ -89,4 +91,4 @@ CALIBRATION_REL="${NAVAGENT_CALIBRATION_DIR:-data/calibration/results/mission_20
 # Ensure the dedicated navagent tmux server propagates selection and credential env vars
 # into newly created sessions/panes without leaking literal values into tmux config.
 tmux -L navagent start-server \; set-option -ga update-environment \
-    'NAVAGENT_PROVIDER NAVAGENT_MODEL NAVAGENT_TIMEOUT_S NAVAGENT_CACHE_DIR NAVAGENT_TRAJECTORY_LOG NAVAGENT_CALIBRATION_DIR NAVAGENT_VELODYNE_IP NAVAGENT_KIOSK NAVAGENT_RECORD OPENAI_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY GOOGLE_API_KEY'
+    'NAVAGENT_CONTAINER_NAME NAVAGENT_IMAGE_NAME NAVAGENT_PROVIDER NAVAGENT_MODEL NAVAGENT_TIMEOUT_S NAVAGENT_CACHE_DIR NAVAGENT_TRAJECTORY_LOG NAVAGENT_CALIBRATION_DIR NAVAGENT_VELODYNE_IP NAVAGENT_KIOSK NAVAGENT_RECORD OPENAI_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY GOOGLE_API_KEY'

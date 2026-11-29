@@ -13,7 +13,6 @@ from memo_deployment.edgellm_server import PolicyClient, encode_request
 import numpy as np
 import pytest
 
-from navagent.credentials import key_path
 from navagent.dashboard import DashboardHandler
 from navagent.runtime import NavAgentRuntime
 from navagent.server import PolicyServer
@@ -130,11 +129,12 @@ def test_bad_wire_and_failed_model_responses_do_not_publish_a_plan():
         assert predictions == [True] and client.health()["ok"]
 
 
-@pytest.fixture
-def dashboard():
+@contextmanager
+def dashboard_for(policy_port):
     class GeminiDashboard(DashboardHandler):
         provider, model = "gemini", "gemini-4-hydrogen"
 
+    GeminiDashboard.policy_port = policy_port
     with ThreadingHTTPServer(("127.0.0.1", 0), GeminiDashboard) as server:
         thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         thread.start()
@@ -147,7 +147,7 @@ def dashboard():
             thread.join(timeout=2)
 
 
-def test_unconfigured_start_and_live_key_replacement(tmp_path, monkeypatch, capsys, dashboard):
+def test_unconfigured_start_and_in_memory_key_replacement(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("ROS_WORKSPACE", str(tmp_path))
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
@@ -166,27 +166,24 @@ def test_unconfigured_start_and_live_key_replacement(tmp_path, monkeypatch, caps
         )
 
     args = ([np.zeros((256, 416, 3), dtype=np.uint8)], "wait", np.zeros((5, 2)), np.zeros((16, 4)))
-    with serve(google, api_key=None) as (server, client):
+    with serve(google, api_key=None) as (server, client), dashboard_for(server.server_port) as dash:
         assert client.health()["ok"] and not client.health()["key_configured"]
         identity = {"provider": "gemini", "model": "gemini-4-hydrogen"}
-        assert dashboard.get("/navagent/profile").json() == identity
-        assert dashboard.get("/navagent/api-key").json() == {**identity, "configured": False}
+        assert dash.get("/navagent/profile").json() == identity
+        assert dash.get("/navagent/api-key").json() == {**identity, "configured": False}
         response = httpx.post(f"http://127.0.0.1:{server.server_port}/plan", content=encode_request(*args))
         assert response.status_code == 503 and "dashboard" in response.json()["error"] and not used
         monkeypatch.setenv("GOOGLE_API_KEY", "fixture-env-fallback")
         assert client.health()["key_configured"]
         client.plan(*args)
         for key in ("fixture-key-initial", "fixture-key-replacement"):
-            reply = dashboard.post("/navagent/api-key", json={"provider": "gemini", "api_key": key})
+            reply = dash.post("/navagent/api-key", json={"provider": "gemini", "api_key": key})
             assert reply.status_code == 200 and reply.json() == {**identity, "configured": True}
-            assert dashboard.get("/navagent/api-key").json() == {**identity, "configured": True}
+            assert dash.get("/navagent/api-key").json() == {**identity, "configured": True}
             client.plan(*args)
         assert used == ["fixture-env-fallback", "fixture-key-initial", "fixture-key-replacement"]
+        # Confirm zero credential files were written to disk.
+        assert not (tmp_path / "data").exists()
         health = json.dumps(client.health())
-        key_path("gemini").chmod(0o644)
-        assert not client.health()["key_configured"]
-        with pytest.raises(RuntimeError, match="dashboard") as unreadable:
-            client.plan(*args)
-        assert len(used) == 3
-        visible = health + str(unreadable.value) + capsys.readouterr().err
+        visible = health + capsys.readouterr().err
         assert all(value not in visible for value in used)

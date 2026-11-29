@@ -2,6 +2,7 @@
 #   tmuxinator start -p external/navagent/tmux/navagent.yaml
 #
 # Optional environment variables:
+#   NAVAGENT_CONTAINER_NAME=navagent                (Docker container name; default: navagent)
 #   NAVAGENT_PROVIDER=gemini|openai|anthropic|memo  (default: gemini)
 #   NAVAGENT_MODEL=<model-id>                       (provider default)
 #   NAVAGENT_TIMEOUT_S=60                           (policy/controller deadline, seconds)
