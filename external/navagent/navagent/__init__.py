@@ -4,15 +4,28 @@ from __future__ import annotations
 
 from typing import Any
 
-from .settings import DEFAULT_MODELS, ModelSelection, resolve_model, resolve_selection
+from .settings import (
+    DEFAULT_MODELS,
+    MODEL_ALIASES,
+    OPENAI_REASONING_EFFORTS,
+    REASONING_EFFORTS,
+    ModelSelection,
+    resolve_model,
+    resolve_reasoning_effort,
+    resolve_selection,
+)
 
 __all__ = [
     "APIKeyUnavailable",
     "DEFAULT_MODELS",
+    "MODEL_ALIASES",
     "ModelSelection",
     "NavAgentRuntime",
+    "OPENAI_REASONING_EFFORTS",
     "PlanResult",
+    "REASONING_EFFORTS",
     "resolve_model",
+    "resolve_reasoning_effort",
     "resolve_selection",
 ]
 

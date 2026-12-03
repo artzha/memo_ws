@@ -91,6 +91,9 @@ case "$1" in
         if [[ -n "${NAVAGENT_TRAJECTORY_LOG:-}" ]]; then
             policy_args+=(--trajectory-log "$NAVAGENT_TRAJECTORY_LOG")
         fi
+        if [[ -n "${NAVAGENT_REASONING_EFFORT:-}" ]]; then
+            policy_args+=(--reasoning-effort "$NAVAGENT_REASONING_EFFORT")
+        fi
         exec "$VENV_DIR/bin/navagent-policy" "${policy_args[@]}"
         ;;
     adapter)

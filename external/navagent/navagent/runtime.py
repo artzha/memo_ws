@@ -17,6 +17,7 @@ import numpy as np
 
 from .credentials import read_api_key, validate_api_key
 from .providers import CONVERSATIONS, ProviderConversation
+from .settings import validate_reasoning_effort
 from .tools import ACTION_HORIZON, DT, HEIGHT, WIDTH, PlanTools, observation_blocks
 from .trajectories import (
     QueryCache,
@@ -94,6 +95,7 @@ class NavAgentRuntime:
         include_frame_states: bool = False,
         transport: httpx.AsyncBaseTransport | None = None,
         cache: QueryCache | None = None,
+        reasoning_effort: str | None = None,
     ) -> None:
         self._key_lock = threading.Lock()
         self._explicit_key = validate_api_key(api_key) if api_key is not None else None
@@ -110,6 +112,7 @@ class NavAgentRuntime:
             raise ValueError("timeout_s must be positive and max_turns must be between 1 and 8")
         self.provider = provider
         self.model = model
+        self.reasoning_effort = validate_reasoning_effort(provider, model, reasoning_effort)
         self.timeout_s = timeout_s
         self.max_turns = max_turns
         self.include_frame_states = include_frame_states
@@ -192,7 +195,13 @@ class NavAgentRuntime:
             frame_states,
             include_frame_states=self.include_frame_states,
         )
-        query_hash = compute_query_hash(self.provider, self.model, BRIEFING, snapshot)
+        query_hash = compute_query_hash(
+            self.provider,
+            self.model,
+            BRIEFING,
+            snapshot,
+            reasoning_effort=self.reasoning_effort,
+        )
         prepared = time.monotonic()
 
         if self.cache is not None:
@@ -214,6 +223,8 @@ class NavAgentRuntime:
                 }
                 if cached.served_model:
                     timing["served_model"] = cached.served_model
+                if self.reasoning_effort is not None:
+                    timing["reasoning_effort"] = self.reasoning_effort
                 return PlanResult(
                     waypoints=cached.waypoints,
                     timing=timing,
@@ -274,6 +285,8 @@ class NavAgentRuntime:
             "cache_hit": False,
             **model_timing,
         }
+        if self.reasoning_effort is not None:
+            timing["reasoning_effort"] = self.reasoning_effort
         return PlanResult(
             waypoints=tools.waypoints,
             timing=timing,
@@ -301,11 +314,15 @@ class NavAgentRuntime:
             try:
                 declarations = (await session.list_tools()).tools
                 observed = tool_content(await session.call_tool("observe", {}))
+                conv_kwargs: dict[str, Any] = {}
+                if self.reasoning_effort is not None:
+                    conv_kwargs["reasoning_effort"] = self.reasoning_effort
                 conversation = CONVERSATIONS[self.provider](
                     self.model,
                     BRIEFING,
                     declarations,
                     observed,
+                    **conv_kwargs,
                 )
                 if capture_trace:
                     trace = TrajectoryTrace(

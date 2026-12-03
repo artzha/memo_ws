@@ -49,14 +49,18 @@ def compute_query_hash(
     model: str,
     system_instruction: str,
     observation_blocks: Sequence[Any],
+    *,
+    reasoning_effort: str | None = None,
 ) -> str:
     """Compute a deterministic SHA-256 cache key for one VLM planning query."""
-    payload = {
+    payload: dict[str, Any] = {
         "provider": provider,
         "model": model,
         "system_instruction": system_instruction,
         "observation": serialize_mcp_parts(observation_blocks),
     }
+    if reasoning_effort is not None:
+        payload["reasoning_effort"] = reasoning_effort
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
@@ -372,4 +376,24 @@ class TrajectoryLogger:
         record["error_type"] = error_type
         if partial_trajectory is not None:
             record["agent_trajectory"] = partial_trajectory
+        self._write(record)
+
+    def log_reset(
+        self,
+        *,
+        provider: str,
+        model: str,
+        metadata: dict[str, Any] | None = None,
+    ) -> None:
+        """Append a mission-reset boundary marker to the JSONL trajectory log."""
+        record: dict[str, Any] = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "unix_time": time.time(),
+            "status": "reset",
+            "event": "mission_reset",
+            "provider": provider,
+            "model": model,
+        }
+        if metadata:
+            record["metadata"] = metadata
         self._write(record)

@@ -13,6 +13,18 @@ DEFAULT_MODELS: dict[str, str] = {
     "anthropic": "claude-sonnet-5-5",
     "gemini": "gemini-4-hydrogen",
 }
+MODEL_ALIASES: dict[str, dict[str, str]] = {
+    "openai": {
+        "gpt-astra": "gpt-6.2-astra",
+        "astra": "gpt-6.2-astra",
+    },
+}
+REASONING_EFFORTS: dict[str, frozenset[str]] = {
+    "openai": frozenset(("none", "low", "medium", "high", "xhigh", "max")),
+    "gemini": frozenset(("minimal", "low", "medium", "high", "xhigh")),
+    "anthropic": frozenset(("low", "medium", "high", "xhigh", "max")),
+}
+OPENAI_REASONING_EFFORTS: frozenset[str] = REASONING_EFFORTS["openai"]
 HOSTED_PROVIDERS: frozenset[str] = frozenset(DEFAULT_MODELS)
 
 POLICY_PORT: int = 8003
@@ -81,9 +93,50 @@ def resolve_selection(
         raise ValueError("Choose openai, anthropic, gemini, or memo as the NavAgent provider.")
 
     resolved_model = model or DEFAULT_MODELS[selected]
+    resolved_model = MODEL_ALIASES.get(selected, {}).get(resolved_model.lower(), resolved_model)
     if not _MODEL_ID_PATTERN.fullmatch(resolved_model):
         raise ValueError("Supply a provider model ID using letters, numbers, or . _ : / @ -.")
     return ModelSelection(provider=selected, model=resolved_model)
+
+
+def validate_reasoning_effort(
+    provider: str,
+    model: str,
+    reasoning_effort: str | None,
+) -> str | None:
+    """Validate an optional reasoning-effort setting for ``(provider, model)``."""
+    if reasoning_effort is None:
+        return None
+    if not isinstance(reasoning_effort, str):
+        raise ValueError("reasoning_effort must be a string or None.")
+    normalized = reasoning_effort.strip().lower()
+    if not normalized:
+        return None
+    if provider not in REASONING_EFFORTS:
+        raise ValueError("reasoning_effort is supported only for hosted providers (openai, gemini, anthropic).")
+    allowed_set = REASONING_EFFORTS[provider]
+    if normalized not in allowed_set:
+        allowed = ", ".join(sorted(allowed_set))
+        raise ValueError(f"Unsupported {provider} reasoning_effort {reasoning_effort!r}; choose one of: {allowed}.")
+    if provider == "openai" and normalized == "none" and "astra" in model.lower():
+        raise ValueError(
+            f"{model} does not support reasoning_effort='none'; choose low, medium, high, xhigh, or max."
+        )
+    if provider == "gemini" and normalized == "minimal" and model.lower().startswith("gemini-4"):
+        raise ValueError(
+            f"{model} does not support reasoning_effort='minimal'; choose low, medium, high, or xhigh."
+        )
+    return normalized
+
+
+def resolve_reasoning_effort(
+    provider: str,
+    model: str,
+    reasoning_effort: str | None = None,
+) -> str | None:
+    """Resolve and validate ``reasoning_effort`` from an explicit arg or ``NAVAGENT_REASONING_EFFORT``."""
+    raw = reasoning_effort if reasoning_effort is not None else (os.environ.get("NAVAGENT_REASONING_EFFORT") or None)
+    return validate_reasoning_effort(provider, model, raw)
 
 
 def resolve_model(

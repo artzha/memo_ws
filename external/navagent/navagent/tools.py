@@ -45,6 +45,18 @@ def _encode_view_png(view: Any) -> types.ImageContent:
     )
 
 
+def format_route_task(task: str, goal_xy: np.ndarray) -> str:
+    """Format task text with the local route window, matching ``memo_deployment.task_text.action_task_text``."""
+    base, separator, preferences = task.partition("\nPreference:")
+    if "follow the route through " not in base:
+        points = ", ".join(f"({x:.1f}, {y:.1f})" for x, y in np.asarray(goal_xy, float).reshape(-1, 2))
+        base += (
+            f"\nfollow the route through {points}, in metres with x ahead and y to the left; "
+            "you are at (0.0, 0.0)."
+        )
+    return base + (separator + preferences if separator else "")
+
+
 def _build_observation_context(
     *,
     num_views: int,
@@ -55,10 +67,8 @@ def _build_observation_context(
     include_frame_states: bool,
 ) -> dict[str, Any]:
     """Build the JSON-serializable numeric and language context for one snapshot."""
-    from memo_deployment.task_text import action_task_text
-
     context: dict[str, Any] = {
-        "task": action_task_text(task, goal, route_in_language=True),
+        "task": format_route_task(task, goal),
         "goal_xy_m": goal.tolist(),
         "past_poses_xyz_m_yaw_rad": past.tolist(),
         "past_pose_dt_s": DT,

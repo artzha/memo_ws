@@ -17,7 +17,7 @@ from memo_deployment.data_utils import model_info
 from memo_deployment.edgellm_server import decode_request
 
 from .runtime import APIKeyUnavailable, NavAgentRuntime
-from .settings import DEFAULT_POLICY_TIMEOUT_S, POLICY_PORT, resolve_model
+from .settings import DEFAULT_POLICY_TIMEOUT_S, POLICY_PORT, resolve_model, resolve_reasoning_effort
 from .trajectories import QueryCache, TrajectoryLogger, default_trajectory_log_path
 
 
@@ -54,7 +54,13 @@ def _decode_plan_request(headers: Any, rfile: Any, policy: NavAgentRuntime) -> t
             or shape[1:] != [*policy.image_resolution, 3]
         ):
             raise BadRequestError("invalid RGB view shape for this policy")
-        return decode_request(body)
+        decoded = decode_request(body)
+        if len(decoded) == 7:
+            views, task, goal, past, demo, _route_uncertainty, states = decoded
+            return views, task, goal, past, demo, states
+        if len(decoded) == 6:
+            return decoded
+        raise BadRequestError("unexpected MEMO policy request arity")
     except BadRequestError:
         raise
     except (ValueError, KeyError, TypeError, OverflowError) as exc:
@@ -104,22 +110,22 @@ class PolicyHandler(BaseHTTPRequestHandler):
             self.reply(404, {"error": "unknown endpoint"})
             return
         policy = self.server.runtime
-        self.reply(
-            200,
-            {
-                **model_info(policy),
-                "ok": True,
-                "provider": policy.provider,
-                "model": policy.model,
-                "key_configured": policy.key_configured,
-                "cache_enabled": policy.cache is not None,
-                "vlm_backend": policy.provider,
-                "action_horizon": policy.action_horizon,
-                "demo": None,
-                "demo_codes": [],
-                "memory_enabled": False,
-            },
-        )
+        payload: dict[str, Any] = {
+            **model_info(policy),
+            "ok": True,
+            "provider": policy.provider,
+            "model": policy.model,
+            "key_configured": policy.key_configured,
+            "cache_enabled": policy.cache is not None,
+            "vlm_backend": policy.provider,
+            "action_horizon": policy.action_horizon,
+            "demo": None,
+            "demo_codes": [],
+            "memory_enabled": False,
+        }
+        if policy.reasoning_effort is not None:
+            payload["reasoning_effort"] = policy.reasoning_effort
+        self.reply(200, payload)
 
     def _handle_set_api_key(self) -> None:
         """Accept an in-memory API key update over loopback (never written to disk)."""
@@ -261,7 +267,11 @@ def main() -> None:
         help="planning deadline in seconds (default: NAVAGENT_TIMEOUT_S or 60.0)",
     )
     parser.add_argument("--provider", help="hosted provider (overrides NAVAGENT_PROVIDER)")
-    parser.add_argument("--model", help="provider model ID (overrides NAVAGENT_MODEL)")
+    parser.add_argument("--model", help="provider model ID or alias (overrides NAVAGENT_MODEL)")
+    parser.add_argument(
+        "--reasoning-effort",
+        help="provider reasoning/thinking effort (overrides NAVAGENT_REASONING_EFFORT)",
+    )
     parser.add_argument(
         "--trajectory-log",
         help="JSONL path for logging raw VLM queries (default under data/navagent/trajectories/)",
@@ -281,12 +291,14 @@ def main() -> None:
         provider, model = resolve_model(args.provider, args.model)
         if provider == "memo":
             parser.error("Start the native MEMO checkpoint with external/navagent/scripts/run.sh policy")
+        reasoning_effort = resolve_reasoning_effort(provider, model, args.reasoning_effort)
         cache = QueryCache(args.cache_dir) if args.cache_dir else None
         runtime = NavAgentRuntime(
             provider=provider,
             model=model,
             timeout_s=args.timeout,
             cache=cache,
+            reasoning_effort=reasoning_effort,
         )
     except ValueError as exc:
         parser.error(str(exc))
@@ -300,7 +312,8 @@ def main() -> None:
             raise KeyboardInterrupt
 
         signal.signal(signal.SIGTERM, _handle_sigterm)
-        logger.info("Serving NavAgent (%s, %s) at http://127.0.0.1:%d", provider, model, server.server_port)
+        effort_suffix = f", reasoning_effort={reasoning_effort}" if reasoning_effort else ""
+        logger.info("Serving NavAgent (%s, %s%s) at http://127.0.0.1:%d", provider, model, effort_suffix, server.server_port)
         if server.log_path is not None:
             logger.info("Logging VLM queries to %s", server.log_path)
         if cache is not None:

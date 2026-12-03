@@ -167,9 +167,11 @@ class GeminiInteractions(ProviderConversation):
         instruction: str,
         tools: Sequence[Any],
         observation: Sequence[Any],
+        *,
+        reasoning_effort: str | None = None,
     ) -> None:
         self.history = [{"type": "user_input", "content": content_blocks(observation, "gemini")}]
-        self.body = {
+        self.body: dict[str, Any] = {
             "model": model,
             "system_instruction": instruction,
             "input": self.history,
@@ -177,7 +179,9 @@ class GeminiInteractions(ProviderConversation):
             "store": False,
             "generation_config": {"tool_choice": "validated"},
         }
-        if model == "gemini-4-hydrogen":
+        if reasoning_effort is not None:
+            self.body["generation_config"]["thinking_level"] = reasoning_effort
+        elif model == "gemini-4-hydrogen":
             # Preserve the deployed Hydrogen latency setting. Other models may not
             # accept a thinking_level parameter.
             self.body["generation_config"]["thinking_level"] = "low"
@@ -234,9 +238,11 @@ class OpenAIResponses(ProviderConversation):
         instruction: str,
         tools: Sequence[Any],
         observation: Sequence[Any],
+        *,
+        reasoning_effort: str | None = None,
     ) -> None:
         self.history = [{"role": "user", "content": content_blocks(observation, "openai")}]
-        self.body = {
+        self.body: dict[str, Any] = {
             "model": model,
             "instructions": instruction,
             "input": self.history,
@@ -246,6 +252,8 @@ class OpenAIResponses(ProviderConversation):
             "tool_choice": "required",
             "tools": [{**function_declaration(tool), "strict": True} for tool in tools],
         }
+        if reasoning_effort is not None:
+            self.body["reasoning"] = {"effort": reasoning_effort}
 
     @staticmethod
     def headers(key: str) -> dict[str, str]:
@@ -273,11 +281,14 @@ class OpenAIResponses(ProviderConversation):
         )
 
     def trace_metadata(self) -> dict[str, Any]:
-        return {
+        meta: dict[str, Any] = {
             "include": deepcopy(self.body.get("include")),
             "parallel_tool_calls": self.body.get("parallel_tool_calls"),
             "tool_choice": self.body.get("tool_choice"),
         }
+        if "reasoning" in self.body:
+            meta["reasoning"] = deepcopy(self.body["reasoning"])
+        return meta
 
     def extract_thinking(self, body: dict[str, Any]) -> list[str]:
         output = body.get("output")
@@ -306,9 +317,11 @@ class AnthropicMessages(ProviderConversation):
         instruction: str,
         tools: Sequence[Any],
         observation: Sequence[Any],
+        *,
+        reasoning_effort: str | None = None,
     ) -> None:
         self.history = [{"role": "user", "content": content_blocks(observation, "anthropic")}]
-        self.body = {
+        self.body: dict[str, Any] = {
             "model": model,
             "system": instruction,
             "messages": self.history,
@@ -324,6 +337,9 @@ class AnthropicMessages(ProviderConversation):
             ],
             "tool_choice": {"type": "auto", "disable_parallel_tool_use": True},
         }
+        if reasoning_effort is not None:
+            self.body["thinking"] = {"type": "adaptive"}
+            self.body["output_config"] = {"effort": reasoning_effort}
 
     @staticmethod
     def headers(key: str) -> dict[str, str]:
@@ -352,10 +368,15 @@ class AnthropicMessages(ProviderConversation):
         )
 
     def trace_metadata(self) -> dict[str, Any]:
-        return {
+        meta: dict[str, Any] = {
             "max_tokens": self.body.get("max_tokens"),
             "tool_choice": deepcopy(self.body.get("tool_choice")),
         }
+        if "thinking" in self.body:
+            meta["thinking"] = deepcopy(self.body["thinking"])
+        if "output_config" in self.body:
+            meta["output_config"] = deepcopy(self.body["output_config"])
+        return meta
 
     def extract_thinking(self, body: dict[str, Any]) -> list[str]:
         content = body.get("content")

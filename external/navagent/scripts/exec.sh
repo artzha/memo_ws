@@ -33,6 +33,7 @@ if $with_selection; then
     env_flags+=(
         -e NAVAGENT_PROVIDER
         -e NAVAGENT_MODEL
+        -e NAVAGENT_REASONING_EFFORT
         -e NAVAGENT_TIMEOUT_S
         -e NAVAGENT_CACHE_DIR
         -e NAVAGENT_TRAJECTORY_LOG

@@ -26,6 +26,10 @@ NAVAGENT_PROVIDER=openai NAVAGENT_MODEL=gpt-6.2-sol \
   NAVAGENT_CACHE_DIR=data/navagent/cache \
   tmuxinator start -p external/navagent/tmux/navagent.yaml
 
+# Select OpenAI GPT-6.2 Astra (or shorthand NAVAGENT_MODEL=gpt-astra) with reasoning effort
+NAVAGENT_PROVIDER=openai NAVAGENT_MODEL=gpt-6.2-astra NAVAGENT_REASONING_EFFORT=low \
+  tmuxinator start -p external/navagent/tmux/navagent.yaml
+
 # Headless (no local Firefox kiosk) + av_recorder enabled
 NAVAGENT_KIOSK=0 NAVAGENT_RECORD=1 \
   tmuxinator start -p external/navagent/tmux/navagent.yaml
@@ -42,7 +46,11 @@ Environment options recognized by `external/navagent/tmux/navagent.yaml`:
 
 - `NAVAGENT_CONTAINER_NAME`: Docker container name (default `navagent`, built from the `memo_ws` image).
 - `NAVAGENT_PROVIDER`: `gemini` (default), `openai`, `anthropic`, or `memo`.
-- `NAVAGENT_MODEL`: exact vision- and tool-capable model ID (unset for `memo`).
+- `NAVAGENT_MODEL`: exact vision- and tool-capable model ID or alias (e.g. `gpt-astra` → `gpt-6.2-astra`; unset for `memo`).
+- `NAVAGENT_REASONING_EFFORT`: optional provider reasoning/thinking effort:
+  - OpenAI (`reasoning.effort`): `none`, `low`, `medium`, `high`, `xhigh`, `max` (`none` rejected on `*-astra` models).
+  - Gemini (`generation_config.thinking_level`): `minimal`, `low`, `medium`, `high`, `xhigh` (`minimal` rejected on `gemini-4-*`; `gemini-4-hydrogen` defaults to `low` when unset).
+  - Anthropic (`thinking.type=adaptive` + `output_config.effort`): `low`, `medium`, `high`, `xhigh`, `max`.
 - `NAVAGENT_TIMEOUT_S`: planning deadline in seconds (default `60`). Synchronized across the policy server, ROS adapter (`+2 s`), and `graph_navigation`.
 - `NAVAGENT_CACHE_DIR`: optional directory for SHA-256 content-addressed response caching.
 - `NAVAGENT_TRAJECTORY_LOG`: override default JSONL path under `data/navagent/trajectories/`.
@@ -95,6 +103,24 @@ build/navagent/venv/bin/navagent-trials record data/trials/campus-openai-01 --co
 build/navagent/venv/bin/navagent-trials label data/trials/campus-openai-01 --outcome completed --interventions 0
 build/navagent/venv/bin/navagent-trials compare data/trials/campus-*
 ```
+
+## Closed-loop simulation (`memo_sim` / SidewalkBench-GS)
+
+You can evaluate NavAgent in closed loop inside Isaac Sim / Isaac Lab (`src/memo/memo_sim`) without a ROS 2 build or forwarding API keys into the simulator container. `navagent-sim-policy` (`navagent/sim_server.py`) runs on the host on `127.0.0.1:8003`, and the Isaac Sim container connects over `--network host` via `policy=navagent`:
+
+```bash
+# Terminal 1 (host GPU node, from memo_ws root):
+external/navagent/scripts/setup.sh --sim              # once (no ROS 2 install/setup.bash required)
+export GEMINI_API_KEY=...                             # or OPENAI_API_KEY / ANTHROPIC_API_KEY
+NAVAGENT_PROVIDER=gemini NAVAGENT_CACHE_DIR="$MEMO_WORK_DIR/navagent/cache" \
+  external/navagent/scripts/serve_sim.sh
+
+# Terminal 2 (inside src/memo research container):
+cd src/memo
+./container cmd 'python scripts/sim/run.py --config-name sbgs_runner policy=navagent'
+```
+
+See `src/memo/docs/sidewalkbench_integration.md` for replan-gate tuning, fixed-interval fallback, and Viser evaluation controls.
 
 ## Verification
 

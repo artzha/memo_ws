@@ -10,6 +10,7 @@ from PIL import Image
 import pytest
 
 from navagent.runtime import BRIEFING, NavAgentRuntime
+from navagent.settings import resolve_model, resolve_reasoning_effort
 
 
 MODELS = {"gemini": "gemini-4-hydrogen", "openai": "gpt-6.2-sol", "anthropic": "claude-sonnet-5-5"}
@@ -210,3 +211,91 @@ def test_claude_wrong_array_lengths_rejected_by_mcp(actions):
     runtime = NavAgentRuntime(provider="anthropic", model=MODELS["anthropic"], api_key=KEY, transport=transport)
     with pytest.raises(ValueError, match="MCP rejected"):
         plan(runtime)
+
+
+def test_gpt_astra_alias_and_reasoning_effort_settings(monkeypatch):
+    assert resolve_model("openai", "gpt-astra") == ("openai", "gpt-6.2-astra")
+    assert resolve_model("openai", "GPT-ASTRA") == ("openai", "gpt-6.2-astra")
+    assert resolve_model("openai", "astra") == ("openai", "gpt-6.2-astra")
+    assert resolve_model("openai", "gpt-6.2-astra") == ("openai", "gpt-6.2-astra")
+
+    monkeypatch.setenv("NAVAGENT_PROVIDER", "openai")
+    monkeypatch.setenv("NAVAGENT_MODEL", "gpt-astra")
+    monkeypatch.setenv("NAVAGENT_REASONING_EFFORT", "medium")
+    provider, model = resolve_model()
+    assert (provider, model) == ("openai", "gpt-6.2-astra")
+    assert resolve_reasoning_effort(provider, model) == "medium"
+    assert resolve_reasoning_effort(provider, model, "xhigh") == "xhigh"
+
+    with pytest.raises(ValueError, match="does not support reasoning_effort='none'"):
+        resolve_reasoning_effort("openai", "gpt-6.2-astra", "none")
+    with pytest.raises(ValueError, match="Unsupported openai reasoning_effort"):
+        resolve_reasoning_effort("openai", "gpt-6.2-astra", "turbo")
+    with pytest.raises(ValueError, match="does not support reasoning_effort='minimal'"):
+        resolve_reasoning_effort("gemini", "gemini-4-hydrogen", "minimal")
+    assert resolve_reasoning_effort("gemini", "gemini-3-flash", "minimal") == "minimal"
+    assert resolve_reasoning_effort("gemini", "gemini-4-hydrogen", "xhigh") == "xhigh"
+    assert resolve_reasoning_effort("anthropic", "claude-sonnet-5-5", "max") == "max"
+    with pytest.raises(ValueError, match="Unsupported anthropic reasoning_effort"):
+        resolve_reasoning_effort("anthropic", "claude-sonnet-5-5", "none")
+    with pytest.raises(ValueError, match="hosted providers"):
+        resolve_reasoning_effort("memo", "installed MEMO checkpoint", "low")
+
+
+@pytest.mark.parametrize(
+    ("provider", "model", "effort_a", "effort_b"),
+    [
+        ("openai", "gpt-6.2-astra", "low", "high"),
+        ("gemini", "gemini-4-hydrogen", "medium", "xhigh"),
+        ("anthropic", "claude-sonnet-5-5", "low", "max"),
+    ],
+)
+def test_provider_reasoning_effort_request_and_hash(provider, model, effort_a, effort_b):
+    requests = []
+    actions = [[i / 10, 0.0, 0.0, 0.0] for i in range(1, 17)]
+
+    def endpoint(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        return httpx.Response(
+            200,
+            json={
+                **response(provider, [tool_call(provider, "step", "move", {"actions": actions})]),
+                "model": f"{model}-snapshot",
+            },
+        )
+
+    rt_a = NavAgentRuntime(
+        provider=provider,
+        model=model,
+        reasoning_effort=effort_a,
+        api_key=KEY,
+        transport=httpx.MockTransport(endpoint),
+    )
+    rt_b = NavAgentRuntime(
+        provider=provider,
+        model=model,
+        reasoning_effort=effort_b,
+        api_key=KEY,
+        transport=httpx.MockTransport(endpoint),
+    )
+
+    _, timing_a = plan(rt_a)
+    _, timing_b = plan(rt_b)
+
+    assert requests[0]["model"] == model
+    if provider == "openai":
+        assert requests[0]["reasoning"] == {"effort": effort_a}
+        assert requests[1]["reasoning"] == {"effort": effort_b}
+    elif provider == "gemini":
+        assert requests[0]["generation_config"]["thinking_level"] == effort_a
+        assert requests[1]["generation_config"]["thinking_level"] == effort_b
+    else:
+        assert requests[0]["thinking"] == {"type": "adaptive"}
+        assert requests[0]["output_config"] == {"effort": effort_a}
+        assert requests[1]["thinking"] == {"type": "adaptive"}
+        assert requests[1]["output_config"] == {"effort": effort_b}
+
+    assert timing_a["reasoning_effort"] == effort_a
+    assert timing_b["reasoning_effort"] == effort_b
+    assert timing_a["query_hash"] != timing_b["query_hash"]

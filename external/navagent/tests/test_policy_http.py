@@ -187,3 +187,115 @@ def test_unconfigured_start_and_in_memory_key_replacement(tmp_path, monkeypatch,
         health = json.dumps(client.health())
         visible = health + capsys.readouterr().err
         assert all(value not in visible for value in used)
+
+
+def test_server_accepts_route_uncertainty_wire_payload():
+    waypoints = np.arange(64).reshape(16, 4) * 0.01
+
+    def google(_request):
+        return httpx.Response(
+            200,
+            json={
+                "status": "requires_action",
+                "steps": [
+                    {
+                        "type": "function_call",
+                        "name": "step",
+                        "id": "predict",
+                        "arguments": {"actions": waypoints.tolist()},
+                    }
+                ],
+            },
+        )
+
+    frames = [np.zeros((256, 416, 3), dtype=np.uint8)]
+    goal = np.column_stack((np.arange(-2, 3) * 8.0, np.zeros(5)))
+    past = np.zeros((16, 4))
+    states = np.zeros((1, 5))
+    uncertainty = np.array([0.5] * 5, dtype=np.float32)
+
+    with serve(google) as (_server, client):
+        # 7-tuple wire format (with route_uncertainty set) decodes cleanly.
+        path, timing = client.plan(
+            frames,
+            "go to the next waypoint",
+            goal,
+            past,
+            frame_states=states,
+            route_uncertainty=uncertainty,
+        )
+        np.testing.assert_allclose(path, waypoints)
+        assert timing["model_turns"] == 1
+
+
+def test_sim_server_health_plan_and_reset_logging(tmp_path):
+    from navagent.sim_server import SimPolicyServer
+
+    log_path = tmp_path / "sim_traj.jsonl"
+    waypoints = np.arange(64).reshape(16, 4) * 0.01
+
+    def google(_request):
+        return httpx.Response(
+            200,
+            json={
+                "status": "requires_action",
+                "steps": [
+                    {
+                        "type": "function_call",
+                        "name": "step",
+                        "id": "predict",
+                        "arguments": {"actions": waypoints.tolist()},
+                    }
+                ],
+            },
+        )
+
+    runtime = NavAgentRuntime(
+        provider="gemini",
+        model="gemini-4-hydrogen",
+        api_key="test-only",
+        transport=httpx.MockTransport(google),
+    )
+    frames = [np.zeros((256, 416, 3), dtype=np.uint8)]
+    goal = np.column_stack((np.arange(-2, 3) * 8.0, np.zeros(5)))
+    past = np.zeros((16, 4))
+    states = np.zeros((1, 5))
+
+    with SimPolicyServer(runtime, port=0, log_path=log_path) as server:
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+        client = PolicyClient(port=server.server_port)
+        try:
+            health = client.health()
+            assert health["ok"] and health["mission_reset"] is True
+            path, timing = client.plan(frames, "go to the next waypoint", goal, past, frame_states=states)
+            np.testing.assert_allclose(path, waypoints)
+            assert timing["model_turns"] == 1
+
+            resp = httpx.post(
+                f"http://127.0.0.1:{server.server_port}/reset",
+                json={"scene": "sbgs_9am_route_1", "reason": "mission_start"},
+            )
+            assert resp.status_code == 200 and resp.json() == {"ok": True}
+        finally:
+            client.close()
+            server.shutdown()
+            thread.join(timeout=2)
+
+    records = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+    assert len(records) == 2
+    assert records[0]["status"] == "ok"
+    assert records[1]["status"] == "reset" and records[1]["event"] == "mission_reset"
+    assert records[1]["metadata"] == {"scene": "sbgs_9am_route_1", "reason": "mission_start"}
+
+
+def test_format_route_task_matches_memo_deployment():
+    from memo_deployment.task_text import action_task_text
+    from navagent.tools import format_route_task
+
+    goal = np.column_stack((np.arange(-2, 3) * 8.0, [1.2, 0.4, 0.0, -0.4, -1.5]))
+    for task in (
+        "go to the next waypoint",
+        "go to the next waypoint\nPreference: Stay on the right side.",
+    ):
+        assert format_route_task(task, goal) == action_task_text(task, goal, route_in_language=True)

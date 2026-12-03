@@ -14,6 +14,7 @@ dev = ["pytest>=7", "ruff>=0.4"]
 
 [project.scripts]
 navagent-policy = "navagent.server:main"
+navagent-sim-policy = "navagent.sim_server:main"
 navagent-dashboard = "navagent.dashboard:main"
 navagent-vlm-plan = "navagent.vlm_plan_node:main"
 navagent-replan-gate = "navagent.replan_gate:main"
