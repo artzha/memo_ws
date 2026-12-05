@@ -9,6 +9,7 @@ Then open http://<robot>:10273/webviz.html#health.
 import argparse
 import os
 import posixpath
+import signal
 import urllib.parse
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
@@ -19,6 +20,7 @@ SATELLITE = os.path.join(WS, "data", "geolocalizer", "labeling", "tiles")
 
 
 class Handler(SimpleHTTPRequestHandler):
+    page_root = PAGE
     extensions_map = {**SimpleHTTPRequestHandler.extensions_map,
                       ".pbf": "application/x-protobuf", ".js": "text/javascript",
                       ".json": "application/json"}
@@ -30,7 +32,7 @@ class Handler(SimpleHTTPRequestHandler):
         elif path.startswith("/satellite/"):
             root, rel = SATELLITE, path[len("/satellite/"):]
         else:
-            root, rel = PAGE, path
+            root, rel = self.page_root, path
         rel = posixpath.normpath("/" + rel).lstrip("/")  # normpath of an absolute path drops any ".."
         return os.path.join(root, rel)
 
@@ -52,19 +54,28 @@ class Handler(SimpleHTTPRequestHandler):
             super().log_message(fmt, *args)
 
 
-def main():
+def main(handler=Handler):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--port", type=int, default=10273)
     ap.add_argument("--bind", default="0.0.0.0")
+    ap.add_argument("--page-root", default=PAGE, help="Webviz checkout to serve")
     args = ap.parse_args()
+    handler.page_root = os.path.realpath(args.page_root)
     if not os.path.isdir(TILES):
         print(f"warning: {TILES} missing; run scripts/build_map_tiles.sh")
-    server = ThreadingHTTPServer((args.bind, args.port), Handler)
-    print(f"webviz: http://{args.bind}:{args.port}/webviz.html#health")
+    server = ThreadingHTTPServer((args.bind, args.port), handler)
+
+    def _handle_sigterm(_signum, _frame):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, _handle_sigterm)
+    print(f"webviz: http://{args.bind}:{args.port}/webviz.html#health", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
+    finally:
+        server.server_close()
 
 
 if __name__ == "__main__":

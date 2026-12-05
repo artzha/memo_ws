@@ -1,0 +1,47 @@
+# Launch the full Spot + NavAgent stack inside one unified container:
+#   tmuxinator start -p external/navagent/tmux/navagent.yaml
+#
+# Optional environment variables:
+#   NAVAGENT_CONTAINER_NAME=navagent                (Docker container name; default: navagent)
+#   NAVAGENT_PROVIDER=gemini|openai|anthropic|memo  (default: gemini)
+#   NAVAGENT_MODEL=<model-id>                       (provider default)
+#   NAVAGENT_TIMEOUT_S=60                           (policy/controller deadline, seconds)
+#   NAVAGENT_CACHE_DIR=data/navagent/cache          (optional SHA-256 local VLM response cache)
+#   NAVAGENT_TRAJECTORY_LOG=<path.jsonl>            (override default data/navagent/trajectories/*.jsonl)
+#   NAVAGENT_KIOSK=1|0                              (default: 1; set 0 for headless / SSH-only)
+#   NAVAGENT_RECORD=0|1                             (default: 0; set 1 to also launch av_recorder)
+#   NAVAGENT_CALIBRATION_DIR=<rel-or-abs-path>      (default: data/calibration/results/mission_20261107)
+#   NAVAGENT_VELODYNE_IP=<ip>                       (default: 192.168.50.201)
+name: navagent
+socket_name: navagent
+root: <%= Dir.pwd %>
+on_project_first_start: external/navagent/scripts/preflight.sh || exit 1
+
+windows:
+  - drivers:
+      layout: tiled
+      panes:
+        - spot: external/navagent/scripts/exec.sh spot
+        - transforms: external/navagent/scripts/exec.sh transforms
+        - lidar: external/navagent/scripts/exec.sh lidar
+        - camera: external/navagent/scripts/exec.sh camera
+        - gps: external/navagent/scripts/exec.sh gps
+        - imu: external/navagent/scripts/exec.sh imu
+        - joystick: external/navagent/scripts/exec.sh joystick
+<% if ENV["NAVAGENT_RECORD"] == "1" -%>
+        - recorder: external/navagent/scripts/exec.sh recorder
+<% end -%>
+  - navagent:
+      layout: tiled
+      panes:
+        - policy: external/navagent/scripts/exec.sh --with-key policy
+        - adapter: external/navagent/scripts/exec.sh --with-selection adapter
+        - controller: external/navagent/scripts/exec.sh controller
+  - dashboard:
+      layout: tiled
+      panes:
+        - bridge: external/navagent/scripts/exec.sh bridge
+        - dashboard: external/navagent/scripts/exec.sh --with-key dashboard
+<% unless ENV["NAVAGENT_KIOSK"] == "0" -%>
+        - kiosk: external/navagent/scripts/exec.sh kiosk
+<% end -%>

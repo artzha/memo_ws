@@ -37,6 +37,8 @@ dependencies from the network.
 
 # Deployment restart
 
+MEMO is the default Spot profile. NavAgent adds OpenAI, Anthropic, Gemini and a local MEMO control for matched navigation trials. [NavAgent setup and profile selection](../external/navagent/README.md)
+
 From a host terminal outside the deployment tmux session:
 
 ```bash
