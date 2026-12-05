@@ -21,6 +21,7 @@ import numpy as np
 
 from .providers import ToolCall
 from .settings import workspace_root
+from .telemetry import merge_usage, normalize_usage
 from .tools import ACTION_DIM, ACTION_HORIZON, metric_array
 
 
@@ -112,26 +113,34 @@ class TrajectoryTrace:
         call: ToolCall,
         content: Sequence[Any],
         thinking: Sequence[str] = (),
+        provider_ms: float | None = None,
+        usage: dict[str, int] | None = None,
+        cost_usd: float | None = None,
     ) -> None:
         """Append one completed tool turn to the trace."""
         if isinstance(raw_response.get("model"), str):
             self.served_model = raw_response["model"]
         cleaned_thinking = [text for text in thinking if text]
         self.thinking_parts.extend(cleaned_thinking)
-        self.turns.append(
-            {
-                "turn": turn,
-                "duration_ms": duration_ms,
-                "raw_response": deepcopy(raw_response),
-                "thinking": cleaned_thinking,
-                "tool_call": {
-                    "id": call.id,
-                    "name": call.name,
-                    "arguments": deepcopy(call.arguments),
-                },
-                "tool_result": serialize_mcp_parts(content),
-            }
-        )
+        entry: dict[str, Any] = {
+            "turn": turn,
+            "duration_ms": duration_ms,
+            "raw_response": deepcopy(raw_response),
+            "thinking": cleaned_thinking,
+            "tool_call": {
+                "id": call.id,
+                "name": call.name,
+                "arguments": deepcopy(call.arguments),
+            },
+            "tool_result": serialize_mcp_parts(content),
+        }
+        if provider_ms is not None:
+            entry["provider_ms"] = provider_ms
+        if usage is not None:
+            entry["usage"] = normalize_usage(usage)
+        if cost_usd is not None:
+            entry["cost_usd"] = cost_usd
+        self.turns.append(entry)
 
     @property
     def thinking_text(self) -> str:
@@ -141,8 +150,24 @@ class TrajectoryTrace:
     def tool_names(self) -> list[str]:
         return [entry["tool_call"]["name"] for entry in self.turns]
 
+    @property
+    def total_usage(self) -> dict[str, int] | None:
+        turn_usages = [entry["usage"] for entry in self.turns if isinstance(entry.get("usage"), dict)]
+        return merge_usage(turn_usages) if turn_usages else None
+
+    @property
+    def total_cost_usd(self) -> float | None:
+        costs = [entry["cost_usd"] for entry in self.turns if isinstance(entry.get("cost_usd"), (int, float))]
+        if not costs:
+            return None
+        # Only report a summed cost when every turn with usage was priced.
+        turns_with_usage = sum(1 for entry in self.turns if isinstance(entry.get("usage"), dict))
+        if turns_with_usage and len(costs) < turns_with_usage:
+            return None
+        return round(float(sum(costs)), 8)
+
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "provider": self.provider,
             "model": self.model,
             "served_model": self.served_model,
@@ -153,6 +178,13 @@ class TrajectoryTrace:
             "initial_input": self.initial_input,
             "turns": self.turns,
         }
+        usage = self.total_usage
+        if usage is not None:
+            payload["usage"] = usage
+        cost_usd = self.total_cost_usd
+        if cost_usd is not None:
+            payload["cost_usd"] = cost_usd
+        return payload
 
 
 @dataclass(frozen=True)
@@ -165,6 +197,8 @@ class CachedPlan:
     served_model: str | None
     model_turns: int
     trajectory: dict[str, Any] | None
+    usage: dict[str, int] | None = None
+    cost_usd: float | None = None
 
 
 class QueryCache:
@@ -206,6 +240,10 @@ class QueryCache:
         served_model = raw.get("served_model") if isinstance(raw.get("served_model"), str) else None
         model_turns = raw.get("model_turns") if isinstance(raw.get("model_turns"), int) else 1
         trajectory = raw.get("agent_trajectory") if isinstance(raw.get("agent_trajectory"), dict) else None
+        raw_usage = raw.get("usage")
+        usage = normalize_usage(raw_usage) if isinstance(raw_usage, dict) else None
+        raw_cost = raw.get("cost_usd")
+        cost_usd = float(raw_cost) if isinstance(raw_cost, (int, float)) and not isinstance(raw_cost, bool) else None
         return CachedPlan(
             waypoints=waypoints,
             thinking_text=thinking_text,
@@ -213,6 +251,8 @@ class QueryCache:
             served_model=served_model,
             model_turns=model_turns,
             trajectory=trajectory,
+            usage=usage,
+            cost_usd=cost_usd,
         )
 
     def store(
@@ -227,6 +267,8 @@ class QueryCache:
         motion_text: str,
         model_turns: int,
         trajectory: dict[str, Any] | None,
+        usage: dict[str, int] | None = None,
+        cost_usd: float | None = None,
     ) -> None:
         """Atomically persist one validated VLM response into the local cache."""
         target = self.entry_path(query_hash)
@@ -242,6 +284,10 @@ class QueryCache:
             "waypoints": waypoints.tolist(),
             "agent_trajectory": trajectory,
         }
+        if usage is not None:
+            payload["usage"] = normalize_usage(usage)
+        if cost_usd is not None:
+            payload["cost_usd"] = cost_usd
         encoded = (json.dumps(payload, allow_nan=False) + "\n").encode("utf-8")
         with self._lock:
             try:
@@ -324,6 +370,8 @@ class TrajectoryLogger:
         query_hash: str,
         cache_hit: bool,
         trajectory: dict[str, Any] | None,
+        usage: dict[str, int] | None = None,
+        cost_usd: float | None = None,
     ) -> None:
         """Append a completed planning query record to JSONL."""
         record = self._base_record(
@@ -335,6 +383,15 @@ class TrajectoryLogger:
             past_poses=past_poses,
             frame_states=frame_states,
         )
+        resolved_usage = usage if usage is not None else (
+            timing.get("usage") if isinstance(timing.get("usage"), dict) else None
+        )
+        resolved_cost = cost_usd if cost_usd is not None else timing.get("cost_usd")
+        latency_ms = {
+            key: timing[key]
+            for key in ("preprocess_ms", "provider_ms", "model_ms", "server_ms", "total_ms", "turn_ms")
+            if key in timing and timing[key] is not None
+        }
         record.update(
             {
                 "query_hash": query_hash,
@@ -344,6 +401,9 @@ class TrajectoryLogger:
                 "motion_text": motion_text,
                 "waypoints": waypoints.tolist(),
                 "timing": timing,
+                "latency_ms": latency_ms,
+                "usage": normalize_usage(resolved_usage) if resolved_usage is not None else None,
+                "cost_usd": resolved_cost,
             }
         )
         if trajectory is not None:
@@ -362,6 +422,9 @@ class TrajectoryLogger:
         past_poses: Any,
         frame_states: Any = None,
         partial_trajectory: dict[str, Any] | None = None,
+        elapsed_ms: float | None = None,
+        usage: dict[str, int] | None = None,
+        cost_usd: float | None = None,
     ) -> None:
         """Append a failed or validation-rejected query record (with any partial turns)."""
         record = self._base_record(
@@ -374,6 +437,22 @@ class TrajectoryLogger:
             frame_states=frame_states,
         )
         record["error_type"] = error_type
+        if elapsed_ms is not None:
+            record["elapsed_ms"] = elapsed_ms
+        resolved_usage = usage
+        if resolved_usage is None and isinstance(partial_trajectory, dict):
+            raw_usage = partial_trajectory.get("usage")
+            if isinstance(raw_usage, dict):
+                resolved_usage = raw_usage
+        if resolved_usage is not None:
+            record["usage"] = normalize_usage(resolved_usage)
+        resolved_cost = cost_usd
+        if resolved_cost is None and isinstance(partial_trajectory, dict):
+            raw_cost = partial_trajectory.get("cost_usd")
+            if isinstance(raw_cost, (int, float)) and not isinstance(raw_cost, bool):
+                resolved_cost = float(raw_cost)
+        if resolved_cost is not None:
+            record["cost_usd"] = resolved_cost
         if partial_trajectory is not None:
             record["agent_trajectory"] = partial_trajectory
         self._write(record)

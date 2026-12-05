@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
 import math
@@ -18,6 +18,13 @@ import numpy as np
 from .credentials import read_api_key, validate_api_key
 from .providers import CONVERSATIONS, ProviderConversation
 from .settings import validate_reasoning_effort
+from .telemetry import (
+    estimate_cost_usd,
+    flat_usage_fields,
+    load_pricing_overrides,
+    merge_usage,
+    zero_usage,
+)
 from .tools import ACTION_HORIZON, DT, HEIGHT, WIDTH, PlanTools, observation_blocks
 from .trajectories import (
     QueryCache,
@@ -68,6 +75,8 @@ class PlanResult:
     motion_text: str
     query_hash: str
     cache_hit: bool
+    usage: dict[str, int] | None = None
+    cost_usd: float | None = None
 
 
 class NavAgentRuntime:
@@ -96,6 +105,7 @@ class NavAgentRuntime:
         transport: httpx.AsyncBaseTransport | None = None,
         cache: QueryCache | None = None,
         reasoning_effort: str | None = None,
+        prices: Mapping[str, Any] | None = None,
     ) -> None:
         self._key_lock = threading.Lock()
         self._explicit_key = validate_api_key(api_key) if api_key is not None else None
@@ -118,6 +128,7 @@ class NavAgentRuntime:
         self.include_frame_states = include_frame_states
         self.transport = transport
         self.cache = cache
+        self.pricing = load_pricing_overrides(prices)
 
     def set_api_key(self, api_key: str) -> None:
         """Store a validated API key in process memory only (never written to disk)."""
@@ -208,19 +219,29 @@ class NavAgentRuntime:
             cached = self.cache.lookup(query_hash)
             if cached is not None:
                 finished = time.monotonic()
+                hit_usage = zero_usage()
                 timing: dict[str, Any] = {
                     "preprocess_ms": (prepared - start) * 1000,
+                    "provider_ms": 0.0,
                     "model_ms": (finished - prepared) * 1000,
                     "total_ms": (finished - start) * 1000,
                     "provider": self.provider,
                     "model": self.model,
                     "model_turns": cached.model_turns,
                     "turn_ms": [],
+                    "provider_turn_ms": [],
                     "thinking_text": cached.thinking_text,
                     "motion_text": cached.motion_text,
                     "query_hash": query_hash,
                     "cache_hit": True,
+                    "usage": hit_usage,
+                    **flat_usage_fields(hit_usage),
+                    "cost_usd": 0.0,
                 }
+                if cached.usage is not None:
+                    timing["cached_usage"] = cached.usage
+                if cached.cost_usd is not None:
+                    timing["cached_cost_usd"] = cached.cost_usd
                 if cached.served_model:
                     timing["served_model"] = cached.served_model
                 if self.reasoning_effort is not None:
@@ -233,6 +254,8 @@ class NavAgentRuntime:
                     motion_text=cached.motion_text,
                     query_hash=query_hash,
                     cache_hit=True,
+                    usage=hit_usage,
+                    cost_usd=0.0,
                 )
 
         if not api_key:
@@ -259,6 +282,8 @@ class NavAgentRuntime:
         tool_names = trace.tool_names if trace is not None else model_timing.pop("_tool_names", [])
         motion_text = format_motion_summary(tools.waypoints, tool_names)
         trajectory_dict = trace.to_dict() if trace is not None else None
+        usage = model_timing.get("usage")
+        cost_usd = model_timing.get("cost_usd")
 
         if self.cache is not None:
             self.cache.store(
@@ -271,6 +296,8 @@ class NavAgentRuntime:
                 motion_text=motion_text,
                 model_turns=model_timing["model_turns"],
                 trajectory=trajectory_dict,
+                usage=usage,
+                cost_usd=cost_usd,
             )
 
         timing = {
@@ -285,6 +312,8 @@ class NavAgentRuntime:
             "cache_hit": False,
             **model_timing,
         }
+        if isinstance(usage, dict):
+            timing.update(flat_usage_fields(usage))
         if self.reasoning_effort is not None:
             timing["reasoning_effort"] = self.reasoning_effort
         return PlanResult(
@@ -295,6 +324,8 @@ class NavAgentRuntime:
             motion_text=motion_text,
             query_hash=query_hash,
             cache_hit=False,
+            usage=usage,
+            cost_usd=cost_usd,
         )
 
     async def _run(
@@ -356,35 +387,66 @@ class NavAgentRuntime:
         trace: TrajectoryTrace | None,
     ) -> dict[str, Any]:
         turn_ms: list[float] = []
+        provider_turn_ms: list[float] = []
         thinking_parts: list[str] = []
         tool_names: list[str] = []
+        usage_turns: list[dict[str, int]] = []
+        cost_turns: list[float | None] = []
         for turn in range(1, self.max_turns + 1):
             started = time.monotonic()
             response = await client.post(conversation.url, json=conversation.body)
             response.raise_for_status()
+            provider_elapsed_ms = (time.monotonic() - started) * 1000
             body = response.json()
             if not isinstance(body, dict):
                 raise ValueError("Provider returned an invalid response")
+            served_model = body.get("model") if isinstance(body.get("model"), str) else None
+            turn_usage = conversation.extract_usage(body)
+            turn_cost = estimate_cost_usd(
+                self.provider,
+                self.model,
+                turn_usage,
+                served_model=served_model,
+                pricing=self.pricing,
+            )
             thinking = conversation.extract_thinking(body)
             call = conversation.receive(body)
             content = tool_content(await session.call_tool(call.name, call.arguments))
             elapsed_ms = (time.monotonic() - started) * 1000
             turn_ms.append(elapsed_ms)
+            provider_turn_ms.append(provider_elapsed_ms)
             thinking_parts.extend(thinking)
             tool_names.append(call.name)
+            if turn_usage is not None:
+                usage_turns.append(turn_usage)
+                cost_turns.append(turn_cost)
             if trace is not None:
                 trace.record_turn(
                     turn=turn,
                     duration_ms=elapsed_ms,
+                    provider_ms=provider_elapsed_ms,
                     raw_response=body,
                     call=call,
                     content=content,
                     thinking=thinking,
+                    usage=turn_usage,
+                    cost_usd=turn_cost,
                 )
             if call.name == "step":
-                timing: dict[str, Any] = {"model_turns": turn, "turn_ms": turn_ms}
-                if isinstance(body.get("model"), str):
-                    timing["served_model"] = body["model"]
+                total_usage = merge_usage(usage_turns) if usage_turns else None
+                total_cost: float | None = None
+                if cost_turns and all(c is not None for c in cost_turns):
+                    total_cost = round(sum(c for c in cost_turns if c is not None), 8)
+                timing: dict[str, Any] = {
+                    "model_turns": turn,
+                    "turn_ms": turn_ms,
+                    "provider_turn_ms": provider_turn_ms,
+                    "provider_ms": sum(provider_turn_ms),
+                    "usage": total_usage,
+                    "cost_usd": total_cost,
+                }
+                if served_model is not None:
+                    timing["served_model"] = served_model
                 if trace is None:
                     timing["_thinking_text"] = "\n\n".join(thinking_parts)
                     timing["_tool_names"] = tool_names

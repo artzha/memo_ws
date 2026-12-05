@@ -81,17 +81,33 @@ class PlanCorrelator:
 
 
 def build_reason_json(status: dict[str, Any]) -> str:
-    """Serialize compact non-image provenance metadata for ``ForesightPlannerMsg.reason``."""
+    """Serialize compact non-image provenance and telemetry metadata for ``ForesightPlannerMsg.reason``."""
     summary = {
         key: status[key]
         for key in (
             "provider",
             "model",
             "served_model",
+            "reasoning_effort",
             "inference_ms",
+            "total_ms",
+            "model_ms",
+            "provider_ms",
+            "server_ms",
+            "preprocess_ms",
+            "turn_ms",
             "model_turns",
             "cache_hit",
             "query_hash",
+            "usage",
+            "input_tokens",
+            "output_tokens",
+            "cached_tokens",
+            "cache_write_tokens",
+            "reasoning_tokens",
+            "total_tokens",
+            "cost_usd",
+            "cached_cost_usd",
             "task",
             "status",
             "error_type",

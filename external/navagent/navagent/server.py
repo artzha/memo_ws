@@ -125,6 +125,8 @@ class PolicyHandler(BaseHTTPRequestHandler):
         }
         if policy.reasoning_effort is not None:
             payload["reasoning_effort"] = policy.reasoning_effort
+        if self.server.log_path is not None:
+            payload["trajectory_log"] = str(self.server.log_path)
         self.reply(200, payload)
 
     def _handle_set_api_key(self) -> None:
@@ -204,6 +206,7 @@ class PolicyHandler(BaseHTTPRequestHandler):
                 past_poses=past,
                 frame_states=states,
                 partial_trajectory=partial_traces[-1] if partial_traces else None,
+                elapsed_ms=(time.perf_counter() - started) * 1000,
             )
             self.reply(422, {"error": "NavAgent observation or model response failed validation"})
             return
@@ -219,6 +222,7 @@ class PolicyHandler(BaseHTTPRequestHandler):
                 past_poses=past,
                 frame_states=states,
                 partial_trajectory=partial_traces[-1] if partial_traces else None,
+                elapsed_ms=(time.perf_counter() - started) * 1000,
             )
             self.log_error("policy request failed (%s)", type(exc).__name__)
             self.reply(502, {"error": f"NavAgent planning failed ({type(exc).__name__})"})
@@ -241,6 +245,8 @@ class PolicyHandler(BaseHTTPRequestHandler):
             query_hash=result.query_hash,
             cache_hit=result.cache_hit,
             trajectory=result.trajectory,
+            usage=result.usage,
+            cost_usd=result.cost_usd,
         )
         # Return only waypoints and lightweight timing (never raw base64 traces).
         self.reply(200, {"waypoints": result.waypoints.tolist(), "timing": timing})

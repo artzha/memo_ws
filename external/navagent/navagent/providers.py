@@ -127,6 +127,20 @@ def _collect_text_fragments(value: Any) -> list[str]:
     return fragments
 
 
+def _first_nonneg_int(mapping: dict[str, Any], *keys: str) -> int:
+    for key in keys:
+        value = mapping.get(key)
+        if isinstance(value, bool) or value is None:
+            continue
+        try:
+            parsed = int(value)
+        except (TypeError, ValueError):
+            continue
+        if parsed >= 0:
+            return parsed
+    return 0
+
+
 class ProviderConversation(ABC):
     """Common interface for stateless multi-turn provider tool conversations."""
 
@@ -154,6 +168,10 @@ class ProviderConversation(ABC):
     @abstractmethod
     def extract_thinking(self, body: dict[str, Any]) -> list[str]:
         """Extract human-readable reasoning or thinking text from a provider response."""
+
+    @abstractmethod
+    def extract_usage(self, body: dict[str, Any]) -> dict[str, int] | None:
+        """Extract normalized token usage counters from a provider response, or ``None`` if absent."""
 
 
 class GeminiInteractions(ProviderConversation):
@@ -225,6 +243,71 @@ class GeminiInteractions(ProviderConversation):
             elif item_type == "model_output":
                 thoughts.extend(_collect_text_fragments(item.get("content")))
         return thoughts
+
+    def extract_usage(self, body: dict[str, Any]) -> dict[str, int] | None:
+        usage = body.get("usage")
+        if not isinstance(usage, dict):
+            usage = body.get("usageMetadata") or body.get("usage_metadata")
+        if not isinstance(usage, dict):
+            return None
+        input_tokens = _first_nonneg_int(
+            usage,
+            "total_input_tokens",
+            "totalInputTokens",
+            "prompt_token_count",
+            "promptTokenCount",
+            "input_tokens",
+        )
+        cached_tokens = _first_nonneg_int(
+            usage,
+            "total_cached_tokens",
+            "totalCachedTokens",
+            "cached_content_token_count",
+            "cachedContentTokenCount",
+            "cached_tokens",
+        )
+        reasoning_tokens = _first_nonneg_int(
+            usage,
+            "total_thought_tokens",
+            "totalThoughtTokens",
+            "thoughts_token_count",
+            "thoughtsTokenCount",
+            "reasoning_tokens",
+        )
+        raw_output = _first_nonneg_int(
+            usage,
+            "total_output_tokens",
+            "totalOutputTokens",
+            "candidates_token_count",
+            "candidatesTokenCount",
+            "output_tokens",
+        )
+        tool_use_tokens = _first_nonneg_int(usage, "total_tool_use_tokens", "totalToolUseTokens")
+        raw_total = _first_nonneg_int(
+            usage,
+            "total_tokens",
+            "totalTokens",
+            "total_token_count",
+            "totalTokenCount",
+        )
+        # Gemini bills thought tokens at the output rate. Add them when reported separately from output.
+        if reasoning_tokens > 0 and (
+            raw_total == 0
+            or raw_total >= input_tokens + raw_output + reasoning_tokens
+            or raw_output < reasoning_tokens
+        ):
+            output_tokens = raw_output + reasoning_tokens
+        else:
+            output_tokens = raw_output
+        total_tokens = raw_total if raw_total > 0 else input_tokens + output_tokens + tool_use_tokens
+        return {
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "cached_tokens": cached_tokens,
+            "cache_write_tokens": 0,
+            "reasoning_tokens": reasoning_tokens,
+            "total_tokens": total_tokens,
+        }
 
 
 class OpenAIResponses(ProviderConversation):
@@ -304,6 +387,33 @@ class OpenAIResponses(ProviderConversation):
             elif item_type == "message":
                 thoughts.extend(_collect_text_fragments(item.get("content")))
         return thoughts
+
+    def extract_usage(self, body: dict[str, Any]) -> dict[str, int] | None:
+        usage = body.get("usage")
+        if not isinstance(usage, dict):
+            return None
+        input_tokens = _first_nonneg_int(usage, "input_tokens", "prompt_tokens")
+        output_tokens = _first_nonneg_int(usage, "output_tokens", "completion_tokens")
+        in_details = usage.get("input_tokens_details") or usage.get("prompt_tokens_details")
+        out_details = usage.get("output_tokens_details") or usage.get("completion_tokens_details")
+        cached_tokens = (
+            _first_nonneg_int(in_details, "cached_tokens") if isinstance(in_details, dict) else 0
+        )
+        cache_write_tokens = (
+            _first_nonneg_int(in_details, "cache_write_tokens") if isinstance(in_details, dict) else 0
+        )
+        reasoning_tokens = (
+            _first_nonneg_int(out_details, "reasoning_tokens") if isinstance(out_details, dict) else 0
+        )
+        total_tokens = _first_nonneg_int(usage, "total_tokens") or (input_tokens + output_tokens)
+        return {
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "cached_tokens": cached_tokens,
+            "cache_write_tokens": cache_write_tokens,
+            "reasoning_tokens": reasoning_tokens,
+            "total_tokens": total_tokens,
+        }
 
 
 class AnthropicMessages(ProviderConversation):
@@ -392,6 +502,26 @@ class AnthropicMessages(ProviderConversation):
             elif item_type == "text":
                 thoughts.extend(_collect_text_fragments(item.get("text")))
         return thoughts
+
+    def extract_usage(self, body: dict[str, Any]) -> dict[str, int] | None:
+        usage = body.get("usage")
+        if not isinstance(usage, dict):
+            return None
+        uncached_input = _first_nonneg_int(usage, "input_tokens")
+        cached_tokens = _first_nonneg_int(usage, "cache_read_input_tokens")
+        cache_write_tokens = _first_nonneg_int(usage, "cache_creation_input_tokens")
+        input_tokens = uncached_input + cached_tokens + cache_write_tokens
+        output_tokens = _first_nonneg_int(usage, "output_tokens")
+        reasoning_tokens = _first_nonneg_int(usage, "thinking_tokens", "reasoning_tokens")
+        total_tokens = input_tokens + output_tokens
+        return {
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "cached_tokens": cached_tokens,
+            "cache_write_tokens": cache_write_tokens,
+            "reasoning_tokens": reasoning_tokens,
+            "total_tokens": total_tokens,
+        }
 
 
 CONVERSATIONS: dict[str, type[ProviderConversation]] = {
